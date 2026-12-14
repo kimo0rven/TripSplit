@@ -4,12 +4,12 @@
   },
   "hosting": {
     "site": "tripsplit-14f93",
-    "public": "public",
+    "public": "dist",
     "ignore": ["firebase.json", "**/.*", "**/node_modules/**"],
     "rewrites": [
       { "source": "/j", "destination": "/j.html" },
       { "source": "/pay-done", "destination": "/pay-done.html" },
-      { "source": "/", "destination": "/j.html" }
+      { "source": "**", "destination": "/index.html" }
     ]
   }
 }

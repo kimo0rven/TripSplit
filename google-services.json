@@ -8,6 +8,25 @@
   "client": [
     {
       "client_info": {
+        "mobilesdk_app_id": "1:804601751496:android:6bbb6853ac09be0041c2fd",
+        "android_client_info": {
+          "package_name": "com.keons.Trip_Split"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyB4bm5UNXNLj0c2oQvwxjT9Rb1Vqz9iPHA"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
         "mobilesdk_app_id": "1:804601751496:android:b6ad01827c8dac8c41c2fd",
         "android_client_info": {
           "package_name": "com.kim.tripsplit"
