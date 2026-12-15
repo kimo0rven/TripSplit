@@ -54,7 +54,7 @@ export default function WhyOweSheet({
   const owing = edges.filter((edge) => edge.from === debtorId);
   const totalOwed = owing.reduce((sum, edge) => sum + edge.amount, 0);
 
-  const open = debtorId ? coverageFor(debtorId, expenses, settlements).open : [];
+  const open = debtorId ? coverageFor(debtorId, expenses, counted).open : [];
   const expenseOf = (id: string) => expenses.find((expense) => expense.id === id);
   const payersOf = (expense?: Expense) =>
     Object.keys(expense?.paidBy ?? {})

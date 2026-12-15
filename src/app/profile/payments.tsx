@@ -9,7 +9,7 @@ import DayDivider from '@/components/ui/day-divider';
 import EmptyState from '@/components/ui/empty-state';
 import FilterChips, { FilterOption } from '@/components/ui/filter-chips';
 import { BrandColors, MaxContentWidth, Spacing } from '@/constants/theme';
-import { countsTowardBalance } from '@/utils/balance';
+import { countsTowardBalance, isDeclined } from '@/utils/balance';
 import { fetchSettlements } from '@/services/Firebase/settlementService';
 import { fetchUserTrips } from '@/services/Firebase/tripService';
 import { useAuth } from '@/services/Firebase/useAuth';
@@ -294,7 +294,7 @@ export default function PaymentsScreen() {
               {group.items.map(
                 ({ settlement, tripId, tripName, currency, otherName, otherPhoto }) => {
                   const made = settlement.from === uid;
-                  const declined = settlement.status === 'declined';
+                  const declined = isDeclined(settlement);
                   return (
                     <Pressable
                       key={`${tripId}-${settlement.id}`}
@@ -353,7 +353,7 @@ export default function PaymentsScreen() {
                   detail.settlement.status === 'pending' && {
                     backgroundColor: BrandColors.warningBg,
                   },
-                  detail.settlement.status === 'declined' && {
+                  isDeclined(detail.settlement) && {
                     backgroundColor: BrandColors.errorBg,
                   },
                 ]}
@@ -362,12 +362,12 @@ export default function PaymentsScreen() {
                   style={[
                     styles.pillText,
                     detail.settlement.status === 'pending' && { color: BrandColors.warning },
-                    detail.settlement.status === 'declined' && { color: BrandColors.error },
+                    isDeclined(detail.settlement) && { color: BrandColors.error },
                   ]}
                 >
                   {detail.settlement.status === 'pending'
                     ? 'Waiting for confirmation'
-                    : detail.settlement.status === 'declined'
+                    : isDeclined(detail.settlement)
                       ? 'Declined'
                       : 'Confirmed'}
                 </Text>

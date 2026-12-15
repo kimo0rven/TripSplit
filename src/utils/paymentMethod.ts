@@ -26,7 +26,7 @@ export interface PaymentChoice {
 /**
  * The choices the form offers, in the order they are shown.
  *
- * Cash, handed over in person, or Other, which is paid through PayMongo. Older
+ * Cash, handed over in person, or Other (e.g. bank transfer or e-wallet). Older
  * payments saved as GCash, Bank transfer or Card read back as Other and keep
  * their saved name.
  */

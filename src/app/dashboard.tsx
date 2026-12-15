@@ -489,8 +489,6 @@ export default function DashboardScreen() {
             settlements={settlements}
             onSaved={(saved) => {
               // Settlements change the balances, so they are kept in step here.
-              // The server may have written a PayMongo payment already, so the
-              // list replaces a copy it holds instead of adding a second one.
               setSettlements((previous) => [
                 saved,
                 ...previous.filter((item) => item.id !== saved.id),

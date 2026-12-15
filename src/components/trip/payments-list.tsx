@@ -6,10 +6,10 @@ import { Card } from '@/components/ui/card';
 import { BrandColors, Spacing } from '@/constants/theme';
 import { Expense, Settlement } from '@/types/expenses';
 import { TripMember } from '@/types/trips';
+import { countsTowardBalance, isDeclined } from '@/utils/balance';
 import { coverageFor } from '@/utils/coverage';
 import { groupByDay } from '@/utils/listGrouping';
 import { dayHeading, formatDay, formatMoney } from '@/utils/money';
-import { payMongoPaidWith, payMongoReceiptRows } from '@/utils/paymongo';
 import { Image } from 'expo-image';
 import { ArrowRight, History, Pencil } from 'lucide-react-native';
 import { useRouter } from 'expo-router';
@@ -75,7 +75,7 @@ export default function PaymentsList({
 
   // A declined payment paid for nothing, so it gets no list.
   const covers =
-    detail && expenses && detail.status !== 'declined'
+    detail && expenses && !isDeclined(detail)
       ? (coverageFor(detail.from, expenses, allSettlements ?? settlements).byPayment[detail.id] ??
         [])
       : null;
@@ -83,9 +83,7 @@ export default function PaymentsList({
   const renderPayment = (settlement: Settlement) => (
     <View key={settlement.id} style={styles.settlementBlock}>
       <Pressable onPress={() => setDetailId(settlement.id)} accessibilityRole="button">
-        <Card
-          style={[styles.settlementRow, settlement.status === 'declined' && styles.declinedCard]}
-        >
+        <Card style={[styles.settlementRow, isDeclined(settlement) && styles.declinedCard]}>
           <Avatar name={nameOf(settlement.from)} size={34} photoURL={photoOf(settlement.from)} />
           <View style={styles.settlementInfo}>
             <Text style={styles.settlementText} numberOfLines={1}>
@@ -96,11 +94,9 @@ export default function PaymentsList({
               {settlement.kind === 'full' ? 'full settlement' : 'part payment'}
               {settlement.isCash === true
                 ? ' · cash'
-                : settlement.paymongo
-                  ? ' · ' + payMongoPaidWith(settlement.paymongo)
-                  : settlement.method
-                    ? ' · ' + settlement.method
-                    : ''}
+                : settlement.method
+                  ? ' · ' + settlement.method
+                  : ''}
             </Text>
           </View>
           <Text style={styles.settlementAmount}>{formatMoney(settlement.amount, currency)}</Text>
@@ -139,7 +135,7 @@ export default function PaymentsList({
             // Only confirmed money counts towards a day's total: a payment still
             // waiting for the other side to agree is not really a payment yet.
             const dayTotal = group.items
-              .filter((item) => item.status !== 'pending' && item.status !== 'declined')
+              .filter(countsTowardBalance)
               .reduce((sum, item) => sum + (item.amount || 0), 0);
 
             return (
@@ -170,19 +166,19 @@ export default function PaymentsList({
                 style={[
                   styles.statusPill,
                   detail.status === 'pending' && { backgroundColor: BrandColors.warningBg },
-                  detail.status === 'declined' && { backgroundColor: BrandColors.errorBg },
+                  isDeclined(detail) && { backgroundColor: BrandColors.errorBg },
                 ]}
               >
                 <Text
                   style={[
                     styles.statusText,
                     detail.status === 'pending' && { color: BrandColors.warning },
-                    detail.status === 'declined' && { color: BrandColors.error },
+                    isDeclined(detail) && { color: BrandColors.error },
                   ]}
                 >
                   {detail.status === 'pending'
                     ? 'Waiting for confirmation'
-                    : detail.status === 'declined'
+                    : isDeclined(detail)
                       ? 'Declined'
                       : 'Confirmed'}
                 </Text>
@@ -216,21 +212,10 @@ export default function PaymentsList({
                 label="Type"
                 value={detail.kind === 'full' ? 'Full settlement' : 'Part payment'}
               />
-              {detail.paymongo ? (
-                <>
-                  {payMongoReceiptRows(detail.paymongo).map((row) => (
-                    <DetailRow key={row.label} label={row.label} value={row.value} />
-                  ))}
-                  {!!timeOf(detail.paymongo.paidAt) && (
-                    <DetailRow label="Paid at" value={timeOf(detail.paymongo.paidAt)} />
-                  )}
-                </>
-              ) : (
-                <DetailRow
-                  label="Paid with"
-                  value={detail.isCash === true ? 'Cash' : detail.method || '—'}
-                />
-              )}
+              <DetailRow
+                label="Paid with"
+                value={detail.isCash === true ? 'Cash' : detail.method || '—'}
+              />
               {!!detail.note && <DetailRow label="Note" value={detail.note} />}
             </Card>
 

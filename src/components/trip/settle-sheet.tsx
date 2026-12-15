@@ -9,8 +9,6 @@ import BottomSheet from '@/components/ui/bottom-sheet';
 import { HelperText } from '@/components/ui/card';
 import { TextField } from '@/components/ui/text-input-field';
 import { BrandColors, Spacing } from '@/constants/theme';
-import { usePayMongoCheckout, type PayOutcome } from '@/hooks/use-paymongo-checkout';
-import { payMongoConfigured } from '@/services/Firebase/paymongoService';
 import { fetchExpenses } from '@/services/Firebase/expenseService';
 import {
   createSettlement,
@@ -75,7 +73,7 @@ interface SettleSheetProps {
 }
 
 /**
- * Records a payment between two members, by cash or through PayMongo.
+ * Records a payment between two members, by cash or bank/e-wallet transfer.
  *
  * The pieces live in `./settle/`; this file holds the state and decides what
  * the one button at the bottom does.
@@ -109,8 +107,6 @@ export default function SettleSheet({
   const [error, setError] = useState('');
   /** A likely repeat of a payment already recorded, waiting for a second tap. */
   const [repeat, setRepeat] = useState<{ key: string; text: string } | null>(null);
-
-  const checkout = usePayMongoCheckout({ visible, tripId, currency, currentUserId });
 
   /**
    * What is still to pay between two people: the simplified debt, less any
@@ -174,11 +170,6 @@ export default function SettleSheet({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visible, settlement?.id, preselect?.from, preselect?.to, preselect?.amount, currentUserId]);
 
-  // A checkout left unfinished last time brings the sheet straight back to it.
-  useEffect(() => {
-    if (visible && !settlement && checkout.pending && from === currentUserId) setMethod('online');
-  }, [visible, settlement, checkout.pending, from, currentUserId]);
-
   const memberOf = (id: string) => members.find((member) => member.id === id);
   const nameOf = (id: string) => memberOf(id)?.fullname ?? 'Member';
   /** "You" for the signed-in person, their first name for anyone else. */
@@ -222,14 +213,6 @@ export default function SettleSheet({
       : to === currentUserId
         ? `${labelOf(from)} is paying you`
         : `${labelOf(from)} is paying ${labelOf(to)}`;
-
-  /**
-   * "Other" on a new payment, made by you, means paying through PayMongo here -
-   * when PayMongo is switched on. Off, Other is recorded like cash, with proof.
-   */
-  const onlineAvailable = payMongoConfigured() && !settlement && from === currentUserId;
-  const payOnline = onlineAvailable && method === 'online';
-  const checkingPending = payOnline && !!checkout.pending;
 
   const problemNow = () =>
     !to
@@ -305,60 +288,14 @@ export default function SettleSheet({
     return true;
   };
 
-  const afterPayMongo = (outcome: PayOutcome) => {
-    if (outcome.kind === 'saved') {
-      onSaved(outcome.settlement);
-      onClose();
-      return;
-    }
-    setError(outcome.message);
-  };
-
-  const handlePay = async () => {
-    if (checkout.busy || saving) return;
-    setError('');
-
-    if (checkout.pending) {
-      // A checkout is already out there. Ask about it rather than charging again.
-      afterPayMongo(await checkout.check(note, kind));
-      return;
-    }
-
-    const problem = problemNow();
-    if (problem) {
-      setError(problem);
-      return;
-    }
-    if (!(await checkAgainstLatest())) return;
-    const pesos = amount * (checkout.pesoRate ?? 1);
-    if (checkout.pesoRate && pesos < checkout.minimum) {
-      setError(`PayMongo payments start at ${formatMoney(checkout.minimum, 'PHP')}.`);
-      return;
-    }
-
-    afterPayMongo(
-      await checkout.pay({
-        from,
-        to,
-        amount,
-        kind,
-        note,
-        title: `${nameOf(from)} pays ${nameOf(to)}`,
-        description: `${money(amount)} settled through TripSplit`,
-      }),
-    );
-  };
-
   const handleSave = async () => {
     if (saving) return;
     setError('');
 
-    // An edit is left alone here: its own amount is already inside the balances.
-    const problem = settlement
-      ? amount > 0
-        ? ''
-        : 'Enter an amount greater than zero.'
-      : problemNow();
+    // `debt` already adds back an edited confirmed payment's own amount (and
+    // excludes an edited pending payment from `pendingNow`), so `problemNow()`
+    // enforces the exact maximum without letting an edit flip the debt.
+    const problem = problemNow();
     if (problem) {
       setError(problem);
       return;
@@ -441,27 +378,15 @@ export default function SettleSheet({
     }
   };
 
-  const footerTitle = payOnline
-    ? checkout.stage === 'checkout'
-      ? 'Opening PayMongo…'
-      : checkout.stage === 'confirming'
-        ? 'Confirming payment…'
-        : checkingPending
-          ? 'Check payment'
-          : repeatShown
-            ? 'Pay anyway'
-            : `Pay ${amount > 0 ? money(amount) : ''}`.trim()
-    : saving
-      ? 'Saving…'
-      : settlement
-        ? 'Save changes'
-        : repeatShown
-          ? 'Record anyway'
-          : 'Record payment';
+  const footerTitle = saving
+    ? 'Saving…'
+    : settlement
+      ? 'Save changes'
+      : repeatShown
+        ? 'Record anyway'
+        : 'Record payment';
 
-  const footerDisabled = payOnline
-    ? checkout.busy || saving || !checkout.ready || (!to && !checkingPending)
-    : saving || !to;
+  const footerDisabled = saving || !to;
 
   const pickDebt = (edge: DebtEdge) => {
     setFrom(edge.from);
@@ -482,7 +407,7 @@ export default function SettleSheet({
           {!error && !!repeatShown && <HelperText tone="error">{repeatShown}</HelperText>}
           <PrimaryButton
             title={footerTitle}
-            onPress={payOnline ? handlePay : handleSave}
+            onPress={handleSave}
             buttonColor={BrandColors.base50}
             textColor={BrandColors.primary}
             borderColor={BrandColors.base50}
@@ -555,14 +480,8 @@ export default function SettleSheet({
         <PaymentMethodCard
           method={method}
           onMethod={setMethod}
-          payOnline={payOnline}
-          onlineAvailable={onlineAvailable}
           editing={!!settlement}
           payerLabel={labelOf(from)}
-          amount={amount}
-          currency={currency}
-          checkout={checkout}
-          pendingPayee={checkout.pending ? labelOf(checkout.pending.to) : ''}
           payeeLabel={to === currentUserId ? 'you' : labelOf(to)}
           accounts={
             to ? (
@@ -592,8 +511,7 @@ export default function SettleSheet({
           }
         />
 
-        {/* PayMongo keeps its own receipt, so there is no photo to add. */}
-        {!payOnline && <ProofPicker uris={proofUris} onChange={setProofUris} onError={setError} />}
+        <ProofPicker uris={proofUris} onChange={setProofUris} onError={setError} />
 
         <TextField
           title="Note (optional)"

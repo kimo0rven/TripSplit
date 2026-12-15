@@ -12,8 +12,9 @@ import { followAppearance } from '@/constants/appearance';
 import { StatusBar } from 'expo-status-bar';
 import { auth } from '@/config/firebase';
 import * as Notifications from 'expo-notifications';
-import { Platform } from 'react-native';
-import { Fragment, useEffect, useState, type ReactNode } from 'react';
+import * as Updates from 'expo-updates';
+import { AppState, Platform } from 'react-native';
+import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
 
 SplashScreen.preventAutoHideAsync();
 
@@ -122,6 +123,33 @@ function RootLayoutNav({
 
   // In "Same as phone", follow the phone when it switches between light and dark.
   useEffect(() => followAppearance(), []);
+
+  // Silently check for OTA updates on launch and when returning to the app
+  // (at most once every 5 minutes). Downloaded updates apply on the next restart.
+  const lastUpdateCheck = useRef(0);
+  useEffect(() => {
+    if (__DEV__ || Platform.OS === 'web' || !Updates.isEnabled) return;
+
+    const check = async () => {
+      const now = Date.now();
+      if (now - lastUpdateCheck.current < 5 * 60 * 1000) return;
+      lastUpdateCheck.current = now;
+      try {
+        const result = await Updates.checkForUpdateAsync();
+        if (result.isAvailable) {
+          await Updates.fetchUpdateAsync();
+        }
+      } catch {
+        // Offline or server unreachable; try again next time.
+      }
+    };
+
+    void check();
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') void check();
+    });
+    return () => sub.remove();
+  }, []);
 
   if (!isReady) {
     return <LoadingScreen />;

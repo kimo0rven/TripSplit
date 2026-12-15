@@ -35,7 +35,8 @@ export default function JoinTripScreen() {
     if (!code.trim() || joining) return;
 
     if (!currentUser?.uid) {
-      setError('You need to be signed in.');
+      await savePendingJoinCode(code);
+      router.replace('/auth/login');
       return;
     }
 
@@ -84,6 +85,14 @@ export default function JoinTripScreen() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [codeParam, currentUser?.uid]);
 
+  const handleBack = () => {
+    if (router.canGoBack()) {
+      router.back();
+    } else {
+      router.replace(currentUser ? '/dashboard' : '/');
+    }
+  };
+
   return (
     <KeyboardAvoidingView
       style={styles.flex}
@@ -91,7 +100,7 @@ export default function JoinTripScreen() {
     >
       <View style={styles.header}>
         <View style={styles.backWrapper}>
-          <BackButton onPress={() => router.back()} />
+          <BackButton onPress={handleBack} />
         </View>
         <Text style={styles.headerTitle}>Join a Trip</Text>
       </View>
@@ -119,7 +128,7 @@ export default function JoinTripScreen() {
         {!!saved && <Text style={styles.savedText}>{saved}</Text>}
 
         <PrimaryButton
-          title={joining ? 'Checking…' : 'Find trip'}
+          title={joining ? 'Checking…' : !currentUser?.uid ? 'Sign in to join' : 'Find trip'}
           onPress={handleLookUp}
           buttonColor={BrandColors.base50}
           textColor={BrandColors.primary}

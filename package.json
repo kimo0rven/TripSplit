@@ -1,7 +1,7 @@
 {
   "name": "trip_split",
   "main": "expo-router/entry",
-  "version": "1.0.0",
+  "version": "1.1.2",
   "dependencies": {
     "@expo/ui": "~57.0.26",
     "@react-native-async-storage/async-storage": "2.2.0",
@@ -30,6 +30,7 @@
     "expo-symbols": "~57.0.3",
     "expo-system-ui": "~57.0.4",
     "expo-text-extractor": "^2.0.0",
+    "expo-updates": "~57.0.29",
     "expo-web-browser": "~57.0.3",
     "firebase": "^12.19.0",
     "lucide-react-native": "^1.45.0",
@@ -62,10 +63,8 @@
     "web": "expo start --web",
     "lint": "expo lint",
     "format": "prettier --write \"src/**/*.{ts,tsx,js,jsx,css}\" \"*.{json,js}\" \".vscode/*.json\"",
-    "pay:deploy": "supabase functions deploy paymongo --no-verify-jwt",
-    "pay:secret": "supabase secrets set PAYMONGO_SECRET_KEY=$PAYMONGO_SECRET_KEY",
-    "pay:setup": "node scripts/paymongo-setup.mjs",
-    "pay:mode": "curl -s \"$EXPO_PUBLIC_PAYMONGO_SERVER_URL/config\"",
+    "server:deploy": "supabase functions deploy paymongo --no-verify-jwt",
+    "ota:publish": "npx eas-cli update --channel production --auto",
     "auth:legacy": "node scripts/mark-legacy-accounts.mjs"
   },
   "private": true

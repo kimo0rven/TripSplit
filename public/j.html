@@ -76,6 +76,18 @@
         text-decoration: none;
         cursor: pointer;
       }
+      .button + .button {
+        margin-top: 10px;
+      }
+      .button.secondary {
+        background: #f4f4f5;
+        color: #171717;
+      }
+      .button.outline {
+        background: transparent;
+        color: #171717;
+        border: 1.5px solid #e4e4e7;
+      }
       .hint {
         margin: 16px 0 0;
         font-size: 13px;
@@ -89,10 +101,20 @@
       <h1>Join this trip on TripSplit</h1>
       <p id="intro">Opening TripSplit…</p>
       <span class="code" id="code"></span>
-      <a class="button" id="open" href="#">Open TripSplit</a>
+      <a class="button" id="open" href="#">Open TripSplit App</a>
+      <a class="button secondary" id="web" href="/">Join on Web (iOS &amp; Browser)</a>
+      <a
+        class="button outline"
+        id="download"
+        href="https://drive.google.com/drive/folders/1re7pz5DLj5XrAAR8Ttn-FxUdUi3JtEiC"
+        target="_blank"
+        rel="noopener"
+      >
+        Download Android APK
+      </a>
       <p class="hint" id="hint">
-        Nothing happens? Open TripSplit and tap the scan button, or type the code above on the
-        Join a trip screen.
+        On iPhone? Tap <strong>Join on Web</strong>. On Android without the app? Download the APK
+        above, then open it and enter the code.
       </p>
     </main>
 
@@ -104,21 +126,32 @@
         var code = (params.get('code') || '').trim().toUpperCase();
         var codeEl = document.getElementById('code');
         var openEl = document.getElementById('open');
+        var webEl = document.getElementById('web');
         var introEl = document.getElementById('intro');
+        var isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent);
 
         if (!code) {
           introEl.textContent = 'This link is missing its invite code.';
           openEl.style.display = 'none';
+          webEl.textContent = 'Open Web App';
+          webEl.setAttribute('href', '/');
           return;
         }
 
         codeEl.textContent = code;
 
         var appLink = 'tripsplit:///trips/join?code=' + encodeURIComponent(code);
+        var webLink = '/trips/join?code=' + encodeURIComponent(code);
         openEl.setAttribute('href', appLink);
+        webEl.setAttribute('href', webLink);
 
-        // Try to open the app straight away. Coming back from the app (or a
-        // browser that blocks this) leaves the page and its button in place.
+        if (isIOS) {
+          introEl.textContent = 'Use the web app on iPhone to join this trip.';
+          return;
+        }
+
+        // Try to open the app straight away on Android. Coming back from the app (or a
+        // browser that blocks this) leaves the page and its buttons in place.
         var jumped = false;
         function tryOpen() {
           if (jumped || document.hidden) return;

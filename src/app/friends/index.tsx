@@ -510,6 +510,7 @@ export default function FriendsScreen() {
           settlements={payContext.settlements}
           currentUserId={currentUser?.uid ?? ''}
           preselect={{
+            from: currentUser?.uid,
             to: payContext.friendId,
             amount:
               payContext.edges.find(

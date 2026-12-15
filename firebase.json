@@ -6,9 +6,18 @@
     "site": "tripsplit-14f93",
     "public": "dist",
     "ignore": ["firebase.json", "**/.*", "**/node_modules/**"],
+    "headers": [
+      {
+        "source": "/sw.js",
+        "headers": [{ "key": "Cache-Control", "value": "no-cache" }]
+      },
+      {
+        "source": "/index.html",
+        "headers": [{ "key": "Cache-Control", "value": "no-cache" }]
+      }
+    ],
     "rewrites": [
       { "source": "/j", "destination": "/j.html" },
-      { "source": "/pay-done", "destination": "/pay-done.html" },
       { "source": "**", "destination": "/index.html" }
     ]
   }

@@ -1,12 +1,18 @@
 import { auth } from '@/config/firebase';
 
 /**
- * The app's small server (the Supabase function that also handles PayMongo).
+ * The app's small Supabase edge function server.
  * It does what the phone shouldn't: sending pushes to other people, and
  * handing out storage upload links. Every call carries the person's Firebase
  * sign-in so the server knows who is asking.
  */
-const serverUrl = (process.env.EXPO_PUBLIC_PAYMONGO_SERVER_URL || '').trim().replace(/\/$/, '');
+const serverUrl = (
+  process.env.EXPO_PUBLIC_APP_SERVER_URL ||
+  process.env.EXPO_PUBLIC_PAYMONGO_SERVER_URL ||
+  ''
+)
+  .trim()
+  .replace(/\/$/, '');
 
 /** The project's publishable key, which Supabase wants on every function call. */
 const publicKey = (() => {
@@ -21,8 +27,7 @@ export async function callServer<T = Record<string, unknown>>(
   body: Record<string, unknown>,
   timeoutMs = 20_000,
 ): Promise<T> {
-  if (!serverUrl)
-    throw new Error('This build has no server address (EXPO_PUBLIC_PAYMONGO_SERVER_URL).');
+  if (!serverUrl) throw new Error('This build has no server address (EXPO_PUBLIC_APP_SERVER_URL).');
   const user = auth.currentUser;
   if (!user) throw new Error('Sign in first.');
   const token = await user.getIdToken();

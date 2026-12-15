@@ -10,7 +10,6 @@ import {
 } from '@/utils/editLog';
 import { EditLogEntry, Settlement, TripBudget } from '@/types/expenses';
 import { formatMoney, parseAmount, todayKey, toAmount } from '@/utils/money';
-import { cleanReceipt, type PayMongoReceipt } from '@/utils/paymongo';
 import { assertTripStarted } from '@/services/Firebase/tripGuard';
 
 export interface SettlementInput {
@@ -25,14 +24,6 @@ export interface SettlementInput {
   proofUrls?: string[];
   note?: string;
   createdBy: string;
-  /**
-   * PayMongo's reference, saved when the app records a PayMongo payment itself
-   * (only when the server is not set up to record it). Such a payment still
-   * waits for the receiver: only the server can mark PayMongo money confirmed.
-   */
-  paymongoRef?: string;
-  /** PayMongo's transaction details, saved with the payment. */
-  paymongo?: PayMongoReceipt;
 }
 
 /**
@@ -69,8 +60,6 @@ export const createSettlement = async (
     // for the receiver, but counts meanwhile.
     status: selfRecorded ? 'confirmed' : 'pending',
     ...(selfRecorded ? { confirmedBy: input.createdBy, confirmedAt: now } : {}),
-    ...(input.paymongoRef ? { paymongoRef: String(input.paymongoRef).slice(0, 64) } : {}),
-    ...(input.paymongo ? { paymongo: cleanReceipt(input.paymongo) } : {}),
     ...(input.proofUrls?.length ? { proofUrls: input.proofUrls } : {}),
     ...(!input.isCash && method ? { method } : {}),
     ...(input.note?.trim() ? { note: input.note.trim() } : {}),
@@ -81,22 +70,21 @@ export const createSettlement = async (
   await writeAt(`trips/${tripId}/settlements/${settlement.id}`, settlement);
 
   if (settlement.status === 'pending') {
-    const tripName = (await readPath(`trips/${tripId}/name`)) as string | null;
-    const currency = (await readPath(`trips/${tripId}/currency`)) as string | null;
+    const [tripName, currency, fromName] = await Promise.all([
+      readPath(`trips/${tripId}/name`) as Promise<string | null>,
+      readPath(`trips/${tripId}/currency`) as Promise<string | null>,
+      input.createdBy !== settlement.from
+        ? (readPath(`trips/${tripId}/members/${settlement.from}/fullname`) as Promise<string | null>)
+        : Promise.resolve(null),
+    ]);
     const trip = tripName ?? 'a trip';
-    const payer = auth.currentUser?.displayName || 'Someone';
-    await notify(
-      settlement.to,
-      'paymentRequests',
-      'Payment to confirm',
-      payer +
-        ' says they paid you ' +
-        formatMoney(settlement.amount, currency ?? undefined) +
-        ' in ' +
-        trip +
-        '. Please confirm.',
-      { tripId },
-    );
+    const actor = auth.currentUser?.displayName || 'Someone';
+    const formatted = formatMoney(settlement.amount, currency ?? undefined);
+    const body =
+      input.createdBy === settlement.from
+        ? `${actor} says they paid you ${formatted} in ${trip}. Please confirm.`
+        : `${actor} recorded a ${formatted} payment from ${fromName || 'a member'} to you in ${trip}. Please confirm.`;
+    await notify(settlement.to, 'paymentRequests', 'Payment to confirm', body, { tripId });
   }
   return settlement;
 };
@@ -132,17 +120,29 @@ export const updateSettlement = async (
   const changes = diffSettlement(before, after, context);
   const entry = changes.length ? buildEntry(newId(), context, changes) : null;
   const base = `trips/${tripId}/settlements/${before.id}`;
-  // Any edit sends the payment back to the receiver, unless the receiver made it.
-  const status: 'pending' | 'confirmed' = input.to === context.by ? 'confirmed' : 'pending';
+  const moneyChanged =
+    Math.round(before.amount * 100) !== Math.round(amount * 100) ||
+    before.from !== after.from ||
+    before.to !== after.to;
+  // Keeping an already-confirmed payment confirmed when only non-money fields
+  // (like note or proof) changed avoids un-confirming it; any money/party edit
+  // sends it back to the receiver unless the receiver made the edit.
+  const keepConfirmed = !moneyChanged && before.status === 'confirmed';
+  const status: 'pending' | 'confirmed' =
+    keepConfirmed || input.to === context.by ? 'confirmed' : 'pending';
 
   await writeUpdates({
     ...(entry ? { [`${base}/history/${entry.id}`]: serializeEntry(entry) } : {}),
     [`${base}/from`]: after.from,
     [`${base}/to`]: after.to,
     [`${base}/amount`]: amount,
-    [`${base}/status`]: status,
-    [`${base}/confirmedBy`]: status === 'confirmed' ? context.by : null,
-    [`${base}/confirmedAt`]: status === 'confirmed' ? new Date().toISOString() : null,
+    ...(!keepConfirmed
+      ? {
+          [`${base}/status`]: status,
+          [`${base}/confirmedBy`]: status === 'confirmed' ? context.by : null,
+          [`${base}/confirmedAt`]: status === 'confirmed' ? new Date().toISOString() : null,
+        }
+      : {}),
     [`${base}/kind`]: after.kind,
     [`${base}/isCash`]: after.isCash,
     [`${base}/method`]: after.method ?? null,
@@ -151,6 +151,17 @@ export const updateSettlement = async (
     [`${base}/updatedAt`]: new Date().toISOString(),
   });
 
+  if (status === 'pending' && context.by !== after.to) {
+    const { name, currency } = await tripLabel(tripId);
+    const formatted = formatMoney(amount, currency);
+    const payerName = context.names[after.from] || 'Someone';
+    const body =
+      context.by === after.from
+        ? `${context.byName} updated their ${formatted} payment to you in ${name}. Please confirm.`
+        : `${context.byName} updated a ${formatted} payment from ${payerName} to you in ${name}. Please confirm.`;
+    await notify(after.to, 'paymentRequests', 'Payment updated — please confirm', body, { tripId });
+  }
+
   return {
     settlement: {
       ...before,
@@ -158,7 +169,11 @@ export const updateSettlement = async (
       note,
       proofUrls,
       status,
-      confirmedBy: status === 'confirmed' ? context.by : undefined,
+      confirmedBy: keepConfirmed
+        ? before.confirmedBy
+        : status === 'confirmed'
+          ? context.by
+          : undefined,
       history: entry ? [entry, ...(before.history ?? [])] : before.history,
     },
     entry,
@@ -189,18 +204,33 @@ export const respondToSettlement = async (
   const record = (await readPath(base)) as Settlement | null;
   if (record) {
     const { name, currency } = await tripLabel(tripId);
-    await notify(
-      record.createdBy || record.from,
-      'paymentUpdates',
-      accept ? 'Payment confirmed' : 'Payment declined',
-      myName() +
-        (accept ? ' confirmed your ' : ' declined your ') +
-        formatMoney(record.amount, currency) +
-        ' payment in ' +
-        name +
-        '.',
-      { tripId },
-    );
+    const verb = accept ? ' confirmed ' : ' declined ';
+    const title = accept ? 'Payment confirmed' : 'Payment declined';
+    const formatted = formatMoney(record.amount, currency);
+    const actor = myName();
+
+    if (record.from && record.from !== responderId) {
+      await notify(
+        record.from,
+        'paymentUpdates',
+        title,
+        `${actor}${verb}your ${formatted} payment in ${name}.`,
+        { tripId },
+      );
+    }
+
+    if (record.createdBy && record.createdBy !== record.from && record.createdBy !== responderId) {
+      const payerName =
+        ((await readPath(`trips/${tripId}/members/${record.from}/fullname`)) as string | null) ||
+        'a member';
+      await notify(
+        record.createdBy,
+        'paymentUpdates',
+        title,
+        `${actor}${verb}${payerName}’s ${formatted} payment in ${name}.`,
+        { tripId },
+      );
+    }
   }
   return result;
 };

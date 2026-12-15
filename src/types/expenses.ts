@@ -1,5 +1,4 @@
 import type { OriginalAmount } from '@/utils/foreignAmount';
-import type { PayMongoReceipt } from '@/utils/paymongo';
 export type SplitMode = 'equal' | 'percentage' | 'custom';
 
 /** How an expense's total was split between members. */
@@ -84,10 +83,6 @@ export interface Settlement {
   /** Who confirmed it: 'pending' until the receiver agrees. Older payments have no status and count. */
   status?: 'pending' | 'confirmed' | 'declined';
   confirmedBy?: string;
-  /** The PayMongo payment this came from, when it was paid through PayMongo. */
-  paymongoRef?: string;
-  /** PayMongo's transaction details, kept in place of a proof photo. */
-  paymongo?: PayMongoReceipt;
   confirmedAt?: string;
   isCash?: boolean;
   /** How a non-cash payment was made, e.g. GCash or bank transfer. */
