@@ -13,8 +13,8 @@ import { dayHeading, formatDay, formatMoney } from '@/utils/money';
 import { Image } from 'expo-image';
 import { ArrowRight, History, Pencil } from 'lucide-react-native';
 import { useRouter } from 'expo-router';
-import { useState } from 'react';
-import { Modal, Pressable, ScrollView, Text, View } from 'react-native';
+import { useRef, useState } from 'react';
+import { Animated, Easing, Modal, Pressable, ScrollView, Text, View } from 'react-native';
 import { themedStyles } from '@/constants/themed-styles';
 
 interface PaymentsListProps {
@@ -49,6 +49,87 @@ const timeOf = (iso?: string): string => {
     ? date.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })
     : '';
 };
+
+function PendingResponseBox({
+  settlement,
+  currentUserId,
+  first,
+  onRespond,
+}: {
+  settlement: Settlement;
+  currentUserId: string;
+  first: (id: string) => string;
+  onRespond?: (settlement: Settlement, accept: boolean) => void;
+}) {
+  const [opacity] = useState(() => new Animated.Value(1));
+  const [height] = useState(() => new Animated.Value(1));
+  const [collapsing, setCollapsing] = useState(false);
+  const measuredHeight = useRef<number | null>(null);
+  const answering = useRef(false);
+
+  const answer = (accept: boolean) => {
+    if (answering.current || !onRespond) return;
+    answering.current = true;
+    const h = measuredHeight.current;
+    if (h !== null) {
+      height.setValue(h);
+      setCollapsing(true);
+    }
+    Animated.parallel([
+      Animated.timing(opacity, {
+        toValue: 0,
+        duration: 170,
+        easing: Easing.out(Easing.quad),
+        useNativeDriver: false,
+      }),
+      ...(h !== null
+        ? [
+            Animated.timing(height, {
+              toValue: 0,
+              duration: 200,
+              delay: 40,
+              easing: Easing.out(Easing.cubic),
+              useNativeDriver: false,
+            }),
+          ]
+        : []),
+    ]).start(() => {
+      onRespond(settlement, accept);
+    });
+  };
+
+  return (
+    <Animated.View
+      onLayout={(e) => {
+        if (!collapsing) measuredHeight.current = e.nativeEvent.layout.height;
+      }}
+      style={[
+        styles.pendingBox,
+        { opacity },
+        collapsing && { height, overflow: 'hidden' as const, paddingVertical: 0 },
+      ]}
+    >
+      <Text style={styles.pendingText}>
+        {settlement.to === currentUserId
+          ? first(settlement.from) +
+            ' says they paid you. Did you receive it? Confirming takes it off the balance.'
+          : 'Waiting for ' +
+            first(settlement.to) +
+            ' to confirm. It comes off the balance once they do.'}
+      </Text>
+      {settlement.to === currentUserId && !!onRespond && (
+        <View style={styles.pendingButtons}>
+          <Pressable style={styles.confirmBtn} onPress={() => answer(true)}>
+            <Text style={styles.confirmText}>Confirm</Text>
+          </Pressable>
+          <Pressable style={styles.declineBtn} onPress={() => answer(false)}>
+            <Text style={styles.declineText}>Decline</Text>
+          </Pressable>
+        </View>
+      )}
+    </Animated.View>
+  );
+}
 
 /** Payment rows, plus the details sheet and photo viewer they open. */
 export default function PaymentsList({
@@ -103,26 +184,12 @@ export default function PaymentsList({
         </Card>
       </Pressable>
       {settlement.status === 'pending' && (
-        <View style={styles.pendingBox}>
-          <Text style={styles.pendingText}>
-            {settlement.to === currentUserId
-              ? first(settlement.from) +
-                ' says they paid you. Did you receive it? Confirming takes it off the balance.'
-              : 'Waiting for ' +
-                first(settlement.to) +
-                ' to confirm. It comes off the balance once they do.'}
-          </Text>
-          {settlement.to === currentUserId && !!onRespond && (
-            <View style={styles.pendingButtons}>
-              <Pressable style={styles.confirmBtn} onPress={() => onRespond(settlement, true)}>
-                <Text style={styles.confirmText}>Confirm</Text>
-              </Pressable>
-              <Pressable style={styles.declineBtn} onPress={() => onRespond(settlement, false)}>
-                <Text style={styles.declineText}>Decline</Text>
-              </Pressable>
-            </View>
-          )}
-        </View>
+        <PendingResponseBox
+          settlement={settlement}
+          currentUserId={currentUserId}
+          first={first}
+          onRespond={onRespond}
+        />
       )}
     </View>
   );

@@ -1,6 +1,16 @@
 import { BrandColors, Spacing } from '@/constants/theme';
-import { ReactNode } from 'react';
-import { KeyboardAvoidingView, Modal, Platform, Pressable, Text, View } from 'react-native';
+import { ReactNode, useEffect, useState } from 'react';
+import {
+  Animated,
+  Easing,
+  KeyboardAvoidingView,
+  Modal,
+  Platform,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+} from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { themedStyles } from '@/constants/themed-styles';
 
@@ -12,6 +22,8 @@ interface BottomSheetProps {
   footer?: ReactNode;
 }
 
+const USE_NATIVE_DRIVER = Platform.OS !== 'web';
+
 /** A tall card that slides up from the bottom, used for all the trip forms. */
 export default function BottomSheet({
   visible,
@@ -20,11 +32,57 @@ export default function BottomSheet({
   children,
   footer,
 }: BottomSheetProps) {
+  const [mounted, setMounted] = useState(visible);
+  const [backdrop] = useState(() => new Animated.Value(visible ? 1 : 0));
+  const [translateY] = useState(() => new Animated.Value(visible ? 0 : 320));
+
+  useEffect(() => {
+    if (visible) {
+      setMounted(true);
+      backdrop.setValue(0);
+      translateY.setValue(320);
+      Animated.parallel([
+        Animated.timing(backdrop, {
+          toValue: 1,
+          duration: 200,
+          easing: Easing.out(Easing.quad),
+          useNativeDriver: USE_NATIVE_DRIVER,
+        }),
+        Animated.spring(translateY, {
+          toValue: 0,
+          damping: 26,
+          stiffness: 280,
+          mass: 0.9,
+          useNativeDriver: USE_NATIVE_DRIVER,
+        }),
+      ]).start();
+    } else if (mounted) {
+      Animated.parallel([
+        Animated.timing(backdrop, {
+          toValue: 0,
+          duration: 160,
+          easing: Easing.in(Easing.quad),
+          useNativeDriver: USE_NATIVE_DRIVER,
+        }),
+        Animated.timing(translateY, {
+          toValue: 340,
+          duration: 180,
+          easing: Easing.in(Easing.cubic),
+          useNativeDriver: USE_NATIVE_DRIVER,
+        }),
+      ]).start(({ finished }) => {
+        if (finished) setMounted(false);
+      });
+    }
+  }, [visible, mounted, backdrop, translateY]);
+
+  if (!mounted) return null;
+
   return (
     <Modal
-      visible={visible}
+      visible={mounted}
       transparent
-      animationType="slide"
+      animationType="none"
       onRequestClose={onClose}
       statusBarTranslucent
     >
@@ -40,20 +98,26 @@ export default function BottomSheet({
         keyboardVerticalOffset={0}
       >
         <View style={styles.overlay}>
+          <Animated.View
+            style={[StyleSheet.absoluteFill, styles.backdrop, { opacity: backdrop }]}
+            pointerEvents="none"
+          />
           <Pressable style={styles.dismissArea} onPress={onClose} />
-          <SafeAreaView edges={['bottom']} style={styles.sheet}>
-            <View style={styles.grabber} />
-            <View style={styles.headerRow}>
-              <Text style={styles.title} numberOfLines={1}>
-                {title}
-              </Text>
-              <Pressable onPress={onClose} hitSlop={10} style={styles.closeButton}>
-                <Text style={styles.closeText}>Close</Text>
-              </Pressable>
-            </View>
-            {children}
-            {footer ? <View style={styles.footer}>{footer}</View> : null}
-          </SafeAreaView>
+          <Animated.View style={[styles.sheetWrap, { transform: [{ translateY }] }]}>
+            <SafeAreaView edges={['bottom']} style={styles.sheet}>
+              <View style={styles.grabber} />
+              <View style={styles.headerRow}>
+                <Text style={styles.title} numberOfLines={1}>
+                  {title}
+                </Text>
+                <Pressable onPress={onClose} hitSlop={10} style={styles.closeButton}>
+                  <Text style={styles.closeText}>Close</Text>
+                </Pressable>
+              </View>
+              {children}
+              {footer ? <View style={styles.footer}>{footer}</View> : null}
+            </SafeAreaView>
+          </Animated.View>
         </View>
       </KeyboardAvoidingView>
     </Modal>
@@ -67,10 +131,15 @@ const styles = themedStyles(() => ({
   overlay: {
     flex: 1,
     justifyContent: 'flex-end',
-    backgroundColor: 'rgba(0,0,0,0.35)',
+  },
+  backdrop: {
+    backgroundColor: 'rgba(0,0,0,0.38)',
   },
   dismissArea: {
     flex: 1,
+  },
+  sheetWrap: {
+    maxHeight: '92%',
   },
   sheet: {
     backgroundColor: BrandColors.background,
@@ -78,7 +147,7 @@ const styles = themedStyles(() => ({
     borderTopRightRadius: 24,
     paddingHorizontal: 20,
     paddingBottom: Spacing.three,
-    maxHeight: '92%',
+    maxHeight: '100%',
   },
   grabber: {
     alignSelf: 'center',

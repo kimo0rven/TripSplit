@@ -35,6 +35,7 @@ import {
 import { handleLogout } from '@/utils/logout';
 import { formatBytes } from '@/utils/format';
 import Constants from 'expo-constants';
+import * as Updates from 'expo-updates';
 import { useRouter } from 'expo-router';
 import {
   Bell,
@@ -50,7 +51,7 @@ import {
   UserRound,
 } from 'lucide-react-native';
 import { useEffect, useState } from 'react';
-import { Pressable, ScrollView, Text, View } from 'react-native';
+import { Platform, Pressable, ScrollView, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { themedStyles } from '@/constants/themed-styles';
 
@@ -73,7 +74,36 @@ export default function SettingsScreen() {
   const [cacheBytes, setCacheBytes] = useState<number | null>(null);
   const [cacheEntries, setCacheEntries] = useState(0);
   const [clearing, setClearing] = useState(false);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [, setVersion] = useState(0);
+
+  const baseVersion = Constants.expoConfig?.version ?? '1.0.0';
+  const otaTag =
+    Platform.OS !== 'web' && Updates.updateId ? ` (${Updates.updateId.slice(0, 7)})` : '';
+  const versionLabel = `${baseVersion}${otaTag}`;
+
+  const handleCheckUpdate = async () => {
+    if (checkingUpdate) return;
+    if (__DEV__ || Platform.OS === 'web' || !Updates.isEnabled) {
+      flash('You are on the latest version.');
+      return;
+    }
+    setCheckingUpdate(true);
+    try {
+      const result = await Updates.checkForUpdateAsync();
+      if (!result.isAvailable) {
+        flash('You are on the latest version.');
+        return;
+      }
+      flash('Downloading update…');
+      await Updates.fetchUpdateAsync();
+      await Updates.reloadAsync();
+    } catch {
+      flash('Could not check for updates right now.');
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
 
   // Reading the saved copies walks every entry, so it is done once on open and
   // again after a clear, never during a render.
@@ -257,8 +287,15 @@ export default function SettingsScreen() {
             <SettingsRow
               icon={Database}
               label="App version"
-              value={Constants.expoConfig?.version ?? '1.0.0'}
-              onPress={() => {}}
+              hint={
+                checkingUpdate
+                  ? 'Checking for updates…'
+                  : Platform.OS !== 'web'
+                    ? 'Tap to check for updates'
+                    : undefined
+              }
+              value={versionLabel}
+              onPress={handleCheckUpdate}
             />
           </SettingsSection>
 

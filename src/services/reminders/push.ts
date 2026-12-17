@@ -1,4 +1,5 @@
 import { readPath, writeUpdates } from '@/services/offline/offlineStore';
+import { callServer, hasServer } from '@/services/server/appServer';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import Constants from 'expo-constants';
 import * as Linking from 'expo-linking';
@@ -22,6 +23,34 @@ if (supported) {
 
 /** This phone's push address, so signing out can take it off the account. */
 const PHONE_TOKEN_KEY = 'tripsplit.pushToken';
+/** Remembered once we've asked the OS for notification permission on this install. */
+const PUSH_PROMPTED_KEY = 'tripsplit.pushPrompted';
+
+/** Checks the phone's current OS notification permission without showing a prompt. */
+export async function getPushPermission(): Promise<PushPermission> {
+  if (!supported) return 'unsupported';
+  try {
+    const current = await Notifications.getPermissionsAsync();
+    if (current.granted) return 'granted';
+    return current.canAskAgain ? 'denied' : 'blocked';
+  } catch {
+    return 'denied';
+  }
+}
+
+/**
+ * Registers the phone for pushes on launch: prompts the OS permission dialog
+ * once per install, then respects the user's answer on all future launches.
+ */
+export async function registerPushTokenOnce(userId: string): Promise<PushPermission> {
+  if (!supported || !userId) return 'unsupported';
+  const alreadyPrompted = await AsyncStorage.getItem(PUSH_PROMPTED_KEY).catch(() => null);
+  if (!alreadyPrompted) {
+    await AsyncStorage.setItem(PUSH_PROMPTED_KEY, '1').catch(() => {});
+    return registerPushToken(userId, { ask: true });
+  }
+  return registerPushToken(userId, { ask: false });
+}
 
 /**
  * Stops pushes for this account reaching this phone, before signing out.
@@ -96,6 +125,59 @@ export async function registerPushToken(
     // Permission may well have been given; only the push address failed.
     const after = await Notifications.getPermissionsAsync().catch(() => null);
     return after?.granted ? 'granted' : 'denied';
+  }
+}
+
+/**
+ * End-to-end push test for Settings: ensures permission + token registration,
+ * then asks the server to send a real Expo/FCM push back to this phone.
+ */
+export async function sendTestPush(
+  userId: string,
+): Promise<{ ok: boolean; message: string; blocked?: boolean }> {
+  if (!supported) {
+    return {
+      ok: false,
+      message: 'Push notifications only work on the Android/iOS app, not in a web browser.',
+    };
+  }
+  if (!userId) return { ok: false, message: 'Sign in first.' };
+
+  const permission = await registerPushToken(userId, { ask: true });
+  if (permission === 'blocked') {
+    return {
+      ok: false,
+      blocked: true,
+      message: 'Notifications are blocked in phone settings. Turn them on for TripSplit first.',
+    };
+  }
+  if (permission !== 'granted') {
+    return { ok: false, message: 'Allow notifications to test push delivery.' };
+  }
+
+  const token =
+    (await AsyncStorage.getItem(PHONE_TOKEN_KEY).catch(() => null)) ||
+    ((await readPath('userPrivate/' + userId + '/pushToken', { preferCache: false }).catch(
+      () => null,
+    )) as string | null);
+
+  if (!token) {
+    return {
+      ok: false,
+      message:
+        'Could not get a push token from Expo/FCM on this device. Check google-services.json and your internet connection.',
+    };
+  }
+
+  if (!hasServer()) {
+    return { ok: false, message: 'This build has no push server URL configured.' };
+  }
+
+  try {
+    await callServer('/push/test', { token });
+    return { ok: true, message: 'Test push sent! You should see a notification shortly.' };
+  } catch (error: any) {
+    return { ok: false, message: error?.message || 'Could not send the test push.' };
   }
 }
 

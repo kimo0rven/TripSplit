@@ -1,6 +1,6 @@
 import { BrandColors, Spacing } from '@/constants/theme';
-import { ReactNode } from 'react';
-import { Text, View } from 'react-native';
+import { ReactNode, useEffect, useState } from 'react';
+import { Animated, Easing, Text, View } from 'react-native';
 import { themedStyles } from '@/constants/themed-styles';
 
 export function SectionTitle({ children, right }: { children: ReactNode; right?: ReactNode }) {
@@ -27,9 +27,25 @@ export function ProgressBar({
   height?: number;
 }) {
   const safe = Math.max(0, Math.min(1, Number.isFinite(ratio) ? ratio : 0));
+  const [progress] = useState(() => new Animated.Value(0));
+
+  useEffect(() => {
+    Animated.timing(progress, {
+      toValue: safe,
+      duration: 420,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: false,
+    }).start();
+  }, [safe, progress]);
+
+  const width = progress.interpolate({
+    inputRange: [0, 1],
+    outputRange: ['0%', '100%'],
+  });
+
   return (
     <View style={[styles.track, { height }]}>
-      <View style={[styles.fill, { width: `${safe * 100}%`, backgroundColor: color, height }]} />
+      <Animated.View style={[styles.fill, { width, backgroundColor: color, height }]} />
     </View>
   );
 }

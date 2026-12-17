@@ -16,7 +16,7 @@
  *   GET  /config               health / Firebase configuration check
  *   POST /push                 send an Expo push for an inbox notice
  *   POST /storage/upload       issue a signed upload token for the bucket
- *   POST /storage/link         issue a long-lived signed read URL
+ *   POST /storage/link         issue a signed read URL
  *   POST /storage/delete-trip  delete all stored photos for a deleted trip
  */
 
@@ -31,8 +31,26 @@ const IDENTITY_URL =
 const SUPABASE_URL = env('SUPABASE_URL').replace(/\/$/, '');
 const SUPABASE_SERVICE_KEY = env('SUPABASE_SERVICE_ROLE_KEY');
 const STORAGE_BUCKET = env('STORAGE_BUCKET') || 'TripSplit';
-/** About ten years, so a saved photo link effectively never expires. */
-const READ_LINK_SECONDS = 60 * 60 * 24 * 365 * 10;
+
+/** 90 days for trip photos (receipts, itinerary, notes); 1 year for profile avatars. */
+const TRIP_PHOTO_LINK_SECONDS = 60 * 60 * 24 * 90;
+const AVATAR_LINK_SECONDS = 60 * 60 * 24 * 365;
+
+const ALLOWED_IMAGE_EXT = /\.(?:jpe?g|png|webp|heic|gif)$/i;
+const SAFE_SEGMENT = /^[A-Za-z0-9._-]{1,128}$/;
+
+const ALLOWED_ORIGINS = new Set([
+  'https://tripsplit-14f93.web.app',
+  'https://tripsplit-14f93.firebaseapp.com',
+  'http://localhost:8081',
+  'http://localhost:19006',
+  ...(env('ALLOWED_ORIGINS')
+    ? env('ALLOWED_ORIGINS')
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean)
+    : []),
+]);
 
 const SERVICE_ACCOUNT = (() => {
   try {
@@ -47,18 +65,25 @@ const SERVICE_ACCOUNT = (() => {
 
 const FIREBASE_READY = Boolean(SERVICE_ACCOUNT && DATABASE_URL && FIREBASE_API_KEY);
 
-const CORS: Record<string, string> = {
-  'access-control-allow-origin': '*',
-  'access-control-allow-headers': 'content-type, authorization, apikey, x-firebase-token',
-  'access-control-allow-methods': 'GET, POST, OPTIONS',
-  'access-control-max-age': '86400',
+const corsHeaders = (request: Request): Record<string, string> => {
+  const origin = request.headers.get('origin') || '';
+  const headers: Record<string, string> = {
+    'access-control-allow-headers': 'content-type, authorization, apikey, x-firebase-token',
+    'access-control-allow-methods': 'GET, POST, OPTIONS',
+    'access-control-max-age': '86400',
+    vary: 'Origin',
+  };
+  if (origin && ALLOWED_ORIGINS.has(origin)) {
+    headers['access-control-allow-origin'] = origin;
+  }
+  return headers;
 };
 
-const json = (status: number, body: unknown) =>
+const json = (request: Request, status: number, body: unknown) =>
   new Response(JSON.stringify(body), {
     status,
     headers: {
-      ...CORS,
+      ...corsHeaders(request),
       'content-type': 'application/json; charset=utf-8',
       'cache-control': 'no-store',
     },
@@ -224,16 +249,38 @@ const pushNotice = async (from: string, to: string, noticeId: string) => {
   return 'pushed';
 };
 
+/**
+ * Validates that a storage path is a safe image path belonging either to the
+ * caller's own folder (`<uid>/...`) or to a trip the caller is a member of.
+ * Only `itinerary/<newTripId>/<file>` may upload before the trip record exists
+ * (during trip creation); `receipts/` and `notes/` always require membership.
+ */
 const mayWrite = async (uid: string, path: string) => {
   const parts = path.split('/');
-  if (parts.some((part) => !part || part === '.' || part === '..')) return false;
+  if (parts.length < 2 || parts.length > 3) return false;
+  if (parts.some((part) => !SAFE_SEGMENT.test(part) || part === '.' || part === '..')) return false;
+  const fileName = parts[parts.length - 1];
+  if (!ALLOWED_IMAGE_EXT.test(fileName)) return false;
+
   if (parts[0] === uid) return true;
-  if (['receipts', 'itinerary', 'notes'].includes(parts[0]) && parts[1]) {
-    const trip = await db(`trips/${parts[1]}/createdBy`);
-    if (trip === null) return true;
-    return (await db(`trips/${parts[1]}/members/${uid}/id`)) !== null;
+  if (parts.length === 3 && ['receipts', 'itinerary', 'notes'].includes(parts[0])) {
+    const tripId = parts[1];
+    const member = await db(`trips/${tripId}/members/${uid}/id`);
+    if (member !== null) return true;
+    // Only itinerary photos may be uploaded just before a brand-new trip is written.
+    if (parts[0] === 'itinerary') {
+      const createdBy = await db(`trips/${tripId}/createdBy`);
+      return createdBy === null;
+    }
   }
   return false;
+};
+
+const linkTtlFor = (path: string) => {
+  const root = path.split('/')[0];
+  return ['receipts', 'itinerary', 'notes'].includes(root)
+    ? TRIP_PHOTO_LINK_SECONDS
+    : AVATAR_LINK_SECONDS;
 };
 
 const storageApi = async (path: string, init: RequestInit) => {
@@ -279,21 +326,58 @@ const listFolder = async (prefix: string, depth = 0): Promise<string[]> => {
 /* ----------------------------------------------------------------- handler */
 
 Deno.serve(async (request: Request) => {
-  if (request.method === 'OPTIONS') return new Response('ok', { headers: CORS });
+  if (request.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders(request) });
 
   const url = new URL(request.url);
   const route = url.pathname.replace(/^\/(?:functions\/v1\/)?[^/]+/, '') || '/';
 
   try {
     if ((route === '/config' || route === '/') && request.method === 'GET') {
-      return json(200, { ok: true, firebase: FIREBASE_READY });
+      return json(request, 200, { ok: true, firebase: FIREBASE_READY });
     }
 
     if (route === '/push' && request.method === 'POST') {
       const uid = await caller(request);
       const body = await request.json().catch(() => ({}) as Record<string, unknown>);
       const status = await pushNotice(uid, String(body.to || ''), String(body.noticeId || ''));
-      return json(200, { ok: true, status });
+      return json(request, 200, { ok: true, status });
+    }
+
+    if (route === '/push/test' && request.method === 'POST') {
+      const uid = await caller(request);
+      const body = await request.json().catch(() => ({}) as Record<string, unknown>);
+      const token =
+        String(body.token || '').trim() ||
+        String((await db(`userPrivate/${uid}/pushToken`)) || '').trim();
+      if (!token) {
+        return json(request, 400, {
+          ok: false,
+          error: 'No push token is registered for this phone yet.',
+        });
+      }
+      const response = await fetch('https://exp.host/--/api/v2/push/send', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'application/json' },
+        body: JSON.stringify({
+          to: token,
+          title: 'TripSplit test',
+          body: 'Push notifications are working on this phone!',
+          sound: 'default',
+          channelId: 'default',
+          priority: 'high',
+        }),
+      });
+      const result = await response.json().catch(() => ({}));
+      const ticket = Array.isArray(result?.data) ? result.data[0] : result?.data;
+      if (!response.ok || ticket?.status === 'error') {
+        const detail =
+          ticket?.message ||
+          ticket?.details?.error ||
+          result?.errors?.[0]?.message ||
+          `Expo push service answered ${response.status}.`;
+        return json(request, 502, { ok: false, error: `Expo push error: ${detail}` });
+      }
+      return json(request, 200, { ok: true, status: 'pushed' });
     }
 
     if (route === '/storage/upload' && request.method === 'POST') {
@@ -301,15 +385,15 @@ Deno.serve(async (request: Request) => {
       const body = await request.json().catch(() => ({}) as Record<string, unknown>);
       const path = String(body.path || '');
       if (!(await mayWrite(uid, path))) {
-        return json(403, { ok: false, error: 'You can’t add files there.' });
+        return json(request, 403, { ok: false, error: 'You can’t add files there.' });
       }
       const signed = await storageApi(`object/upload/sign/${STORAGE_BUCKET}/${objectPath(path)}`, {
         method: 'POST',
         headers: { 'x-upsert': 'true' },
       });
       const token = new URL(String(signed.url || ''), 'https://x').searchParams.get('token');
-      if (!token) return json(502, { ok: false, error: 'Storage gave no upload link.' });
-      return json(200, { ok: true, path, token });
+      if (!token) return json(request, 502, { ok: false, error: 'Storage gave no upload link.' });
+      return json(request, 200, { ok: true, path, token });
     }
 
     if (route === '/storage/link' && request.method === 'POST') {
@@ -317,22 +401,24 @@ Deno.serve(async (request: Request) => {
       const body = await request.json().catch(() => ({}) as Record<string, unknown>);
       const path = String(body.path || '');
       if (!(await mayWrite(uid, path))) {
-        return json(403, { ok: false, error: 'That file is not yours to share.' });
+        return json(request, 403, { ok: false, error: 'That file is not yours to share.' });
       }
       const signed = await storageApi(`object/sign/${STORAGE_BUCKET}/${objectPath(path)}`, {
         method: 'POST',
-        body: JSON.stringify({ expiresIn: READ_LINK_SECONDS }),
+        body: JSON.stringify({ expiresIn: linkTtlFor(path) }),
       });
-      return json(200, { ok: true, url: `${SUPABASE_URL}/storage/v1${signed.signedURL}` });
+      return json(request, 200, { ok: true, url: `${SUPABASE_URL}/storage/v1${signed.signedURL}` });
     }
 
     if (route === '/storage/delete-trip' && request.method === 'POST') {
       await caller(request);
       const body = await request.json().catch(() => ({}) as Record<string, unknown>);
       const tripId = String(body.tripId || '');
-      if (!/^[A-Za-z0-9_-]{1,64}$/.test(tripId)) return json(400, { ok: false, error: 'No trip.' });
+      if (!/^[A-Za-z0-9_-]{1,64}$/.test(tripId)) {
+        return json(request, 400, { ok: false, error: 'No trip.' });
+      }
       if ((await db(`trips/${tripId}/createdBy`)) !== null) {
-        return json(409, { ok: false, error: 'That trip still exists.' });
+        return json(request, 409, { ok: false, error: 'That trip still exists.' });
       }
       let removed = 0;
       for (const folder of ['receipts', 'itinerary', 'notes']) {
@@ -345,12 +431,14 @@ Deno.serve(async (request: Request) => {
           removed += Math.min(100, files.length - i);
         }
       }
-      return json(200, { ok: true, removed });
+      return json(request, 200, { ok: true, removed });
     }
 
-    return json(404, { ok: false, error: 'Not found.' });
+    return json(request, 404, { ok: false, error: 'Not found.' });
   } catch (error) {
-    if (error instanceof Refusal) return json(error.status, { ok: false, error: error.message });
-    return json(500, { ok: false, error: (error as Error)?.message || 'Server error.' });
+    if (error instanceof Refusal) {
+      return json(request, error.status, { ok: false, error: error.message });
+    }
+    return json(request, 500, { ok: false, error: (error as Error)?.message || 'Server error.' });
   }
 });

@@ -1,9 +1,18 @@
 import BackButton from '@/components/Button/back-button';
 import { HelperText } from '@/components/ui/card';
-import { SettingsSection, SettingsToggleRow } from '@/components/settings/settings-rows';
+import {
+  SettingsRow,
+  SettingsSection,
+  SettingsToggleRow,
+} from '@/components/settings/settings-rows';
 import { BrandColors, MaxContentWidth, Spacing } from '@/constants/theme';
 import { useAuth } from '@/services/Firebase/useAuth';
-import { registerPushToken } from '@/services/reminders/push';
+import {
+  PushPermission,
+  getPushPermission,
+  registerPushToken,
+  sendTestPush,
+} from '@/services/reminders/push';
 import { shortName } from '@/utils/format';
 import { fetchUserTrips } from '@/services/Firebase/tripService';
 import {
@@ -40,7 +49,7 @@ import {
   LucideIcon,
 } from 'lucide-react-native';
 import { useEffect, useState } from 'react';
-import { Linking, Pressable, ScrollView, Text, View } from 'react-native';
+import { AppState, Linking, Pressable, ScrollView, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { themedStyles } from '@/constants/themed-styles';
 
@@ -90,7 +99,10 @@ export default function NotificationSettingsScreen() {
   const [delivery, setDelivery] = useState<DeliverySettings>(DEFAULT_DELIVERY);
   const [trips, setTrips] = useState<Trip[]>([]);
   const [reminderOn, setReminderOn] = useState(false);
+  const [osPermission, setOsPermission] = useState<PushPermission>('granted');
+  const [testingPush, setTestingPush] = useState(false);
   const [notice, setNotice] = useState('');
+  const [noticeTone, setNoticeTone] = useState<'success' | 'error'>('success');
 
   useEffect(() => {
     if (!currentUser) return;
@@ -110,11 +122,38 @@ export default function NotificationSettingsScreen() {
       isWeeklyReminderOn()
         .then(setReminderOn)
         .catch(() => {});
+
+    const syncPermission = () => {
+      getPushPermission()
+        .then(setOsPermission)
+        .catch(() => {});
+    };
+    syncPermission();
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') syncPermission();
+    });
+    return () => sub.remove();
   }, []);
 
-  const flash = (message: string) => {
+  const flash = (message: string, tone: 'success' | 'error' = 'success', ms = 3000) => {
+    setNoticeTone(tone);
     setNotice(message);
-    setTimeout(() => setNotice(''), 3000);
+    setTimeout(() => setNotice(''), ms);
+  };
+
+  const handleTestPush = async () => {
+    if (!currentUser || testingPush) return;
+    setTestingPush(true);
+    try {
+      const result = await sendTestPush(currentUser.uid);
+      getPushPermission()
+        .then(setOsPermission)
+        .catch(() => {});
+      if (result.blocked) void Linking.openSettings();
+      flash(result.message, result.ok ? 'success' : 'error', 6000);
+    } finally {
+      setTestingPush(false);
+    }
   };
 
   const toggleReminder = async () => {
@@ -148,12 +187,17 @@ export default function NotificationSettingsScreen() {
     // refusal leaves the switch off rather than pretending pushes will arrive.
     if (patch.push === true) {
       const result = await registerPushToken(currentUser.uid, { ask: true });
+      setOsPermission(result);
       if (result === 'blocked') {
-        flash('Notifications are off for TripSplit. Turn them on in your phone settings.');
+        flash(
+          'Notifications are off for TripSplit. Turn them on in your phone settings.',
+          'error',
+          5000,
+        );
         void Linking.openSettings();
         return;
       }
-      if (result === 'denied') return flash('Allow notifications to get pushes.');
+      if (result === 'denied') return flash('Allow notifications to get pushes.', 'error', 4000);
     }
     const previous = delivery;
     setDelivery({ ...delivery, ...patch });
@@ -221,7 +265,7 @@ export default function NotificationSettingsScreen() {
             <Text style={styles.inboxLink}>Open</Text>
           </Pressable>
 
-          {!!notice && <HelperText tone="success">{notice}</HelperText>}
+          {!!notice && <HelperText tone={noticeTone}>{notice}</HelperText>}
 
           <SettingsSection title="Everything">
             <SettingsToggleRow
@@ -255,8 +299,16 @@ export default function NotificationSettingsScreen() {
           <SettingsSection title="How they arrive">
             <SettingsToggleRow
               label="Push notifications"
-              hint="Off keeps notices in the inbox only"
-              value={delivery.push}
+              hint={
+                osPermission === 'unsupported'
+                  ? 'Push banners work on the Android/iOS app (inbox still works on web)'
+                  : osPermission === 'blocked'
+                    ? 'Blocked in phone settings — tap to open settings'
+                    : osPermission === 'denied'
+                      ? 'Off on this phone — tap to allow notifications'
+                      : 'Off keeps notices in the inbox only'
+              }
+              value={delivery.push && osPermission === 'granted'}
               onValueChange={(on) => changeDelivery({ push: on })}
             />
             <SettingsToggleRow
@@ -274,6 +326,17 @@ export default function NotificationSettingsScreen() {
                 onValueChange={toggleReminder}
               />
             )}
+            <SettingsRow
+              icon={Bell}
+              label="Send test notification"
+              hint={
+                testingPush
+                  ? 'Sending test push…'
+                  : 'Checks permissions, push token, and server delivery'
+              }
+              value={testingPush ? 'Sending…' : 'Test'}
+              onPress={handleTestPush}
+            />
           </SettingsSection>
 
           {mutedTrips.length > 0 && (

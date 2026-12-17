@@ -1,7 +1,7 @@
 {
   "name": "trip_split",
   "main": "expo-router/entry",
-  "version": "1.1.2",
+  "version": "1.1.5",
   "dependencies": {
     "@expo/ui": "~57.0.26",
     "@react-native-async-storage/async-storage": "2.2.0",
@@ -64,7 +64,7 @@
     "lint": "expo lint",
     "format": "prettier --write \"src/**/*.{ts,tsx,js,jsx,css}\" \"*.{json,js}\" \".vscode/*.json\"",
     "server:deploy": "supabase functions deploy paymongo --no-verify-jwt",
-    "ota:publish": "npx eas-cli update --channel production --auto",
+    "ota:publish": "npx expo export --platform android --clear && npx eas-cli update --channel production --environment production --platform android --skip-bundler",
     "auth:legacy": "node scripts/mark-legacy-accounts.mjs"
   },
   "private": true

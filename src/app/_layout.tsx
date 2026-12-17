@@ -4,7 +4,7 @@ import { AuthProvider, useAuth } from '@/services/Firebase/useAuth';
 import { useFonts } from 'expo-font';
 import { Stack, useRouter, useSegments } from 'expo-router';
 import * as SplashScreen from 'expo-splash-screen';
-import { registerPushToken, tripIdFromNotification } from '@/services/reminders/push';
+import { registerPushTokenOnce, tripIdFromNotification } from '@/services/reminders/push';
 import { tidyMyData } from '@/services/Firebase/privateData';
 import { BrandColors, FontAssets, isDarkTheme } from '@/constants/theme';
 import { useThemeVersion } from '@/constants/themed-styles';
@@ -95,18 +95,15 @@ function RootLayoutNav({
   }, [isReady, currentUser, mustVerifyEmail, segments]);
 
   const uid = currentUser?.uid;
-  // Only registers a phone that already allows notifications. The system
-  // prompt is shown where it is explained: the setup screen's "Enable
-  // notifications" step, and the Push switch in notification settings. So a
-  // "Not now" stays a "Not now".
+  const readyForPush = Boolean(uid && currentUser?.displayName && !mustVerifyEmail);
+  // Tidy private data on sign-in, and ask for notification permission once per
+  // install once the user is past email verification & account setup.
   useEffect(() => {
-    if (uid) {
-      // Private settings out of the public profile, and findable by email.
-      void tidyMyData(uid, auth.currentUser?.email).then(() =>
-        registerPushToken(uid, { ask: false }),
-      );
-    }
-  }, [uid]);
+    if (!uid) return;
+    void tidyMyData(uid, auth.currentUser?.email).then(() => {
+      if (readyForPush) return registerPushTokenOnce(uid);
+    });
+  }, [uid, readyForPush]);
 
   // Tapping a reminder opens the trip it is about.
   useEffect(() => {

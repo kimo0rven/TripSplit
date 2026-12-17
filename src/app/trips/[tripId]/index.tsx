@@ -65,7 +65,16 @@ import {
   Trophy,
 } from 'lucide-react-native';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Pressable, RefreshControl, ScrollView, Text, View } from 'react-native';
+import {
+  Animated,
+  Easing,
+  Platform,
+  Pressable,
+  RefreshControl,
+  ScrollView,
+  Text,
+  View,
+} from 'react-native';
 import { themedStyles } from '@/constants/themed-styles';
 
 type LocalTabKey = TabKey;
@@ -121,6 +130,42 @@ export default function TripDetailScreen() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [tab, setTab] = useState<LocalTabKey>('expenses');
+  const [tabFade] = useState(() => new Animated.Value(1));
+  const [tabSlide] = useState(() => new Animated.Value(0));
+  const [fabScale] = useState(() => new Animated.Value(1));
+  const [undoAnim] = useState(() => new Animated.Value(0));
+  const firstTabRender = useRef(true);
+
+  useEffect(() => {
+    if (firstTabRender.current) {
+      firstTabRender.current = false;
+      return;
+    }
+    const native = Platform.OS !== 'web';
+    tabFade.setValue(0);
+    tabSlide.setValue(8);
+    fabScale.setValue(0.84);
+    Animated.parallel([
+      Animated.timing(tabFade, {
+        toValue: 1,
+        duration: 180,
+        easing: Easing.out(Easing.quad),
+        useNativeDriver: native,
+      }),
+      Animated.timing(tabSlide, {
+        toValue: 0,
+        duration: 180,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: native,
+      }),
+      Animated.spring(fabScale, {
+        toValue: 1,
+        damping: 15,
+        stiffness: 280,
+        useNativeDriver: native,
+      }),
+    ]).start();
+  }, [tab, tabFade, tabSlide, fabScale]);
 
   // Pull to refresh. The spinner lives here, not in `loading`, so dragging the
   // page down never blanks the content and shows the first-load skeleton again.
@@ -388,6 +433,13 @@ export default function TripDetailScreen() {
   const offerUndo = (deleted: NonNullable<typeof undo>) => {
     if (undoTimer.current) clearTimeout(undoTimer.current);
     setUndo(deleted);
+    undoAnim.setValue(0);
+    Animated.spring(undoAnim, {
+      toValue: 1,
+      damping: 20,
+      stiffness: 260,
+      useNativeDriver: Platform.OS !== 'web',
+    }).start();
     undoTimer.current = setTimeout(() => setUndo(null), 8000);
   };
   useEffect(
@@ -624,13 +676,6 @@ export default function TripDetailScreen() {
                 </View>
               )}
 
-              {notStarted && (tab === 'expenses' || tab === 'balances') && (
-                <View style={styles.closedNotice}>
-                  <CalendarRange size={15} color={BrandColors.onBrand} />
-                  <Text style={styles.overText}>{notStartedText}</Text>
-                </View>
-              )}
-
               {isOver && !isClosed && (
                 <Pressable
                   style={styles.overNotice}
@@ -663,6 +708,13 @@ export default function TripDetailScreen() {
 
               <TabSlider items={TRIP_TABS} value={tab} onChange={setTab} />
 
+              {notStarted && (tab === 'expenses' || tab === 'balances') && (
+                <View style={styles.closedNotice}>
+                  <CalendarRange size={15} color={BrandColors.onBrand} />
+                  <Text style={styles.overText}>{notStartedText}</Text>
+                </View>
+              )}
+
               {/* Who is on the trip, at the top where it belongs, then what
                   everyone added. Tapping the faces opens the full list, where
                   the owner can also remove someone whose money is settled. */}
@@ -683,119 +735,123 @@ export default function TripDetailScreen() {
                 </>
               )}
 
-              {tab === 'expenses' && (
-                <ExpensesTab
-                  expenses={expenses}
-                  members={members}
-                  currency={currency}
-                  currentUserId={currentUserId}
-                  onAdd={isClosed || notStarted ? undefined : handleAddExpense}
-                  onViewAll={handleViewAllExpenses}
-                  onOpenExpense={handleOpenExpense}
-                  onReact={handleReact}
-                />
-              )}
+              <Animated.View
+                style={{ opacity: tabFade, transform: [{ translateY: tabSlide }], gap: Spacing.four }}
+              >
+                {tab === 'expenses' && (
+                  <ExpensesTab
+                    expenses={expenses}
+                    members={members}
+                    currency={currency}
+                    currentUserId={currentUserId}
+                    onAdd={isClosed || notStarted ? undefined : handleAddExpense}
+                    onViewAll={handleViewAllExpenses}
+                    onOpenExpense={handleOpenExpense}
+                    onReact={handleReact}
+                  />
+                )}
 
-              {tab === 'expenses' && (
-                <RecurringList
-                  tripId={tripId}
-                  currency={currency}
-                  currentUserId={currentUserId}
-                  isOwner={isOwner}
-                  reloadKey={expenses.length}
-                />
-              )}
+                {tab === 'expenses' && (
+                  <RecurringList
+                    tripId={tripId}
+                    currency={currency}
+                    currentUserId={currentUserId}
+                    isOwner={isOwner}
+                    reloadKey={expenses.length}
+                  />
+                )}
 
-              {tab === 'balances' && (
-                <BalancesTab
-                  members={members}
-                  expenses={expenses}
-                  settlements={settlements}
-                  balances={visibleBalances}
-                  edges={edges}
-                  currency={currency}
-                  currentUserId={currentUserId}
-                  tripId={tripId as string}
-                  tripName={trip?.name}
-                  onSettleAll={() => setSettleAllOpen(true)}
-                  settleLocked={notStarted ? notStartedText : undefined}
-                  onRespond={async (payment, accept) => {
-                    try {
-                      const result = await respondToSettlement(
-                        tripId as string,
-                        payment.id,
-                        currentUserId,
-                        accept,
-                      );
-                      setSettlements((previous) =>
-                        previous.map((item) =>
-                          item.id === payment.id ? { ...item, ...result } : item,
-                        ),
-                      );
-                    } catch (err) {
-                      console.error('Could not answer the payment:', err);
+                {tab === 'balances' && (
+                  <BalancesTab
+                    members={members}
+                    expenses={expenses}
+                    settlements={settlements}
+                    balances={visibleBalances}
+                    edges={edges}
+                    currency={currency}
+                    currentUserId={currentUserId}
+                    tripId={tripId as string}
+                    tripName={trip?.name}
+                    onSettleAll={() => setSettleAllOpen(true)}
+                    settleLocked={notStarted ? notStartedText : undefined}
+                    onRespond={async (payment, accept) => {
+                      try {
+                        const result = await respondToSettlement(
+                          tripId as string,
+                          payment.id,
+                          currentUserId,
+                          accept,
+                        );
+                        setSettlements((previous) =>
+                          previous.map((item) =>
+                            item.id === payment.id ? { ...item, ...result } : item,
+                          ),
+                        );
+                      } catch (err) {
+                        console.error('Could not answer the payment:', err);
+                      }
+                    }}
+                    onViewAll={() => router.push(`/trips/${tripId}/payments` as any)}
+                    onEditSettlement={(payment) => {
+                      setEditingSettlement(payment);
+                      setSettleOpen(true);
+                    }}
+                    onSettle={(preset) => {
+                      setEditingSettlement(null);
+                      setSettlePreset(preset);
+                      setSettleOpen(true);
+                    }}
+                  />
+                )}
+
+                {tab === 'itinerary' && (
+                  <ItineraryTab
+                    items={itinerary}
+                    currentUserId={currentUserId}
+                    onDelete={isClosed ? undefined : handleDeleteItinerary}
+                    isOwner={isOwner}
+                    members={members}
+                    onEdit={
+                      isClosed
+                        ? undefined
+                        : (plan) => {
+                            setEditingPlan(plan);
+                            setItineraryFormOpen(true);
+                          }
                     }
-                  }}
-                  onViewAll={() => router.push(`/trips/${tripId}/payments` as any)}
-                  onEditSettlement={(payment) => {
-                    setEditingSettlement(payment);
-                    setSettleOpen(true);
-                  }}
-                  onSettle={(preset) => {
-                    setEditingSettlement(null);
-                    setSettlePreset(preset);
-                    setSettleOpen(true);
-                  }}
-                />
-              )}
+                  />
+                )}
 
-              {tab === 'itinerary' && (
-                <ItineraryTab
-                  items={itinerary}
-                  currentUserId={currentUserId}
-                  onDelete={isClosed ? undefined : handleDeleteItinerary}
-                  isOwner={isOwner}
-                  members={members}
-                  onEdit={
-                    isClosed
-                      ? undefined
-                      : (plan) => {
-                          setEditingPlan(plan);
-                          setItineraryFormOpen(true);
-                        }
-                  }
-                />
-              )}
+                {tab === 'reports' && (
+                  <ReportsTab
+                    expenses={expenses}
+                    members={members}
+                    currency={currency}
+                    totalSpent={totals.spent}
+                    settledTotal={totals.settled}
+                    tripName={trip?.name ?? ''}
+                    settlements={settlements}
+                    startDate={trip?.startDate}
+                    endDate={trip?.endDate}
+                    budget={budget}
+                    currentUserId={currentUserId}
+                  />
+                )}
 
-              {tab === 'reports' && (
-                <ReportsTab
-                  expenses={expenses}
-                  members={members}
-                  currency={currency}
-                  totalSpent={totals.spent}
-                  settledTotal={totals.settled}
-                  tripName={trip?.name ?? ''}
-                  settlements={settlements}
-                  startDate={trip?.startDate}
-                  endDate={trip?.endDate}
-                  budget={budget}
-                  currentUserId={currentUserId}
-                />
-              )}
-
-              {tab === 'fun' && (
-                <FunTab
-                  trip={trip}
-                  members={members}
-                  expenses={expenses}
-                  settlements={settlements}
-                  currency={currency}
-                  currentUserId={currentUserId}
-                  today={todayKey()}
-                  tripEnded={isOver}
-                  isOwner={isOwner}
-                />
-              )}
+                {tab === 'fun' && (
+                  <FunTab
+                    trip={trip}
+                    members={members}
+                    expenses={expenses}
+                    settlements={settlements}
+                    currency={currency}
+                    currentUserId={currentUserId}
+                    today={todayKey()}
+                    tripEnded={isOver}
+                    isOwner={isOwner}
+                  />
+                )}
+              </Animated.View>
 
               <Pressable
                 style={styles.leaveButton}
@@ -814,7 +870,23 @@ export default function TripDetailScreen() {
       </ScrollView>
 
       {!!undo && (
-        <View style={styles.undoBar} pointerEvents="box-none">
+        <Animated.View
+          style={[
+            styles.undoBar,
+            {
+              opacity: undoAnim,
+              transform: [
+                {
+                  translateY: undoAnim.interpolate({
+                    inputRange: [0, 1],
+                    outputRange: [24, 0],
+                  }),
+                },
+              ],
+            },
+          ]}
+          pointerEvents="box-none"
+        >
           <View style={styles.undoInner}>
             <Text style={styles.undoText} numberOfLines={1}>
               Deleted {undo.item.title}
@@ -823,7 +895,7 @@ export default function TripDetailScreen() {
               <Text style={styles.undoAction}>Undo</Text>
             </Pressable>
           </View>
-        </View>
+        </Animated.View>
       )}
 
       {/* Floating action button: the main thing people do on a trip. The Fun
@@ -835,29 +907,47 @@ export default function TripDetailScreen() {
         tab !== 'fun' &&
         (!isClosed || tab === 'balances') &&
         !(notStarted && (tab === 'expenses' || tab === 'balances')) && (
-          <Pressable
-            style={styles.fab}
-            onPress={() => {
-              if (tab === 'itinerary') {
-                setItineraryDay(undefined);
-                setItineraryFormOpen(true);
-              } else if (tab === 'balances') {
-                setSettlePreset(undefined);
-                setEditingSettlement(null);
-                setSettleOpen(true);
-              } else {
-                setExpenseFormOpen(true);
+          <Animated.View style={[styles.fab, { transform: [{ scale: fabScale }] }]}>
+            <Pressable
+              style={styles.fabInner}
+              onPressIn={() =>
+                Animated.spring(fabScale, {
+                  toValue: 0.92,
+                  damping: 18,
+                  stiffness: 350,
+                  useNativeDriver: Platform.OS !== 'web',
+                }).start()
               }
-            }}
-          >
-            {tab === 'itinerary' ? (
-              <CalendarRange size={22} color={BrandColors.onBrand} />
-            ) : tab === 'balances' ? (
-              <Scale size={22} color={BrandColors.onBrand} />
-            ) : (
-              <Plus size={24} color={BrandColors.onBrand} />
-            )}
-          </Pressable>
+              onPressOut={() =>
+                Animated.spring(fabScale, {
+                  toValue: 1,
+                  damping: 15,
+                  stiffness: 280,
+                  useNativeDriver: Platform.OS !== 'web',
+                }).start()
+              }
+              onPress={() => {
+                if (tab === 'itinerary') {
+                  setItineraryDay(undefined);
+                  setItineraryFormOpen(true);
+                } else if (tab === 'balances') {
+                  setSettlePreset(undefined);
+                  setEditingSettlement(null);
+                  setSettleOpen(true);
+                } else {
+                  setExpenseFormOpen(true);
+                }
+              }}
+            >
+              {tab === 'itinerary' ? (
+                <CalendarRange size={22} color={BrandColors.onBrand} />
+              ) : tab === 'balances' ? (
+                <Scale size={22} color={BrandColors.onBrand} />
+              ) : (
+                <Plus size={24} color={BrandColors.onBrand} />
+              )}
+            </Pressable>
+          </Animated.View>
         )}
 
       {!!trip && (
@@ -983,6 +1073,7 @@ export default function TripDetailScreen() {
           <TripMembersSheet
             visible={membersOpen}
             onClose={() => setMembersOpen(false)}
+            tripId={tripId as string}
             members={members}
             currentUserId={currentUserId}
             balances={netByMember}
@@ -1324,6 +1415,12 @@ const styles = themedStyles(() => ({
     shadowOpacity: 0.2,
     shadowRadius: 8,
     elevation: 6,
+  },
+  fabInner: {
+    width: '100%',
+    height: '100%',
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   recapLink: {
     flexDirection: 'row',

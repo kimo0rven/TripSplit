@@ -1,7 +1,8 @@
 import { BrandColors, Spacing, isDarkTheme } from '@/constants/theme';
 import { TripMember } from '@/types/trips';
 import { ReactionMap, REACTIONS, reactionRows, toggleReaction } from '@/utils/funExtras';
-import { Pressable, ScrollView, Text, View } from 'react-native';
+import { useState } from 'react';
+import { Animated, Platform, Pressable, ScrollView, Text, View } from 'react-native';
 import { themedStyles } from '@/constants/themed-styles';
 
 interface ReactionStripProps {
@@ -16,6 +17,61 @@ interface ReactionStripProps {
   onChange?: (next: ReactionMap) => void;
   /** Smaller faces for the short list on the trip page. */
   compact?: boolean;
+}
+
+const USE_NATIVE_DRIVER = Platform.OS !== 'web';
+
+function ReactionButton({
+  emoji,
+  mine,
+  compact,
+  onPress,
+}: {
+  emoji: string;
+  mine: boolean;
+  compact: boolean;
+  onPress: () => void;
+}) {
+  const [scale] = useState(() => new Animated.Value(1));
+
+  const handlePress = () => {
+    scale.setValue(0.85);
+    Animated.sequence([
+      Animated.spring(scale, {
+        toValue: 1.25,
+        damping: 10,
+        stiffness: 420,
+        useNativeDriver: USE_NATIVE_DRIVER,
+      }),
+      Animated.spring(scale, {
+        toValue: 1,
+        damping: 14,
+        stiffness: 280,
+        useNativeDriver: USE_NATIVE_DRIVER,
+      }),
+    ]).start();
+    onPress();
+  };
+
+  return (
+    <Animated.View style={{ transform: [{ scale }] }}>
+      <Pressable
+        onPress={handlePress}
+        style={({ pressed }) => [
+          styles.pick,
+          compact && styles.pickCompact,
+          mine && styles.pickMine,
+          pressed && styles.pressed,
+        ]}
+        hitSlop={6}
+        accessibilityRole="button"
+        accessibilityState={{ selected: mine }}
+        accessibilityLabel={`React ${emoji}`}
+      >
+        <Text style={styles.pickEmoji}>{emoji}</Text>
+      </Pressable>
+    </Animated.View>
+  );
 }
 
 /**
@@ -67,22 +123,13 @@ export default function ReactionStrip({
           {REACTIONS.map((emoji) => {
             const mine = rows.some((row) => row.emoji === emoji && row.mine);
             return (
-              <Pressable
+              <ReactionButton
                 key={emoji}
+                emoji={emoji}
+                mine={mine}
+                compact={compact}
                 onPress={() => onChange?.(toggleReaction(reactions ?? {}, emoji, currentUserId))}
-                style={({ pressed }) => [
-                  styles.pick,
-                  compact && styles.pickCompact,
-                  mine && styles.pickMine,
-                  pressed && styles.pressed,
-                ]}
-                hitSlop={6}
-                accessibilityRole="button"
-                accessibilityState={{ selected: mine }}
-                accessibilityLabel={`React ${emoji}`}
-              >
-                <Text style={styles.pickEmoji}>{emoji}</Text>
-              </Pressable>
+              />
             );
           })}
         </ScrollView>

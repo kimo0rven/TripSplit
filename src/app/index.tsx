@@ -86,6 +86,7 @@ const styles = themedStyles(() => ({
     textAlign: 'center',
     fontSize: 24,
     fontFamily: 'PlusJakartaSans-Bold',
+    color: BrandColors.heading,
   },
   description: {
     fontFamily: 'PlusJakartaSans-Regular',

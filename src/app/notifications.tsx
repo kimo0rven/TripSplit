@@ -31,8 +31,8 @@ import {
   Wallet,
   X,
 } from 'lucide-react-native';
-import { useCallback, useState } from 'react';
-import { Pressable, RefreshControl, ScrollView, Text, View } from 'react-native';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Animated, Easing, Pressable, RefreshControl, ScrollView, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { themedStyles } from '@/constants/themed-styles';
 
@@ -61,6 +61,131 @@ const ago = (iso: string): string => {
   return Math.round(minutes / 1440) + 'd ago';
 };
 
+interface NoticeRowProps {
+  notice: Notice;
+  index: number;
+  clearingAll: boolean;
+  onOpen: (notice: Notice) => void;
+  onDismissed: (id: string) => void;
+}
+
+function NoticeRow({ notice, index, clearingAll, onOpen, onDismissed }: NoticeRowProps) {
+  const Icon = ICONS[notice.type] ?? Bell;
+  const [slide] = useState(() => new Animated.Value(0));
+  const [opacity] = useState(() => new Animated.Value(1));
+  const [height] = useState(() => new Animated.Value(1));
+  const measuredHeight = useRef<number | null>(null);
+  const dismissing = useRef(false);
+  const [collapsing, setCollapsing] = useState(false);
+
+  // Staggered slide-out when "Clear all" is tapped.
+  useEffect(() => {
+    if (!clearingAll || dismissing.current) return;
+    dismissing.current = true;
+    const delay = Math.min(index * 45, 270);
+    Animated.sequence([
+      Animated.delay(delay),
+      Animated.parallel([
+        Animated.timing(slide, {
+          toValue: 1,
+          duration: 210,
+          easing: Easing.out(Easing.cubic),
+          useNativeDriver: false,
+        }),
+        Animated.timing(opacity, {
+          toValue: 0,
+          duration: 180,
+          easing: Easing.out(Easing.quad),
+          useNativeDriver: false,
+        }),
+      ]),
+    ]).start();
+  }, [clearingAll, index, slide, opacity]);
+
+  const handleDismiss = () => {
+    if (dismissing.current) return;
+    dismissing.current = true;
+
+    const currentHeight = measuredHeight.current;
+    if (currentHeight !== null) {
+      height.setValue(currentHeight);
+      setCollapsing(true);
+    }
+
+    Animated.parallel([
+      Animated.timing(slide, {
+        toValue: 1,
+        duration: 200,
+        easing: Easing.out(Easing.cubic),
+        useNativeDriver: false,
+      }),
+      Animated.timing(opacity, {
+        toValue: 0,
+        duration: 170,
+        easing: Easing.out(Easing.quad),
+        useNativeDriver: false,
+      }),
+      ...(currentHeight !== null
+        ? [
+            Animated.timing(height, {
+              toValue: 0,
+              duration: 220,
+              delay: 60,
+              easing: Easing.out(Easing.cubic),
+              useNativeDriver: false,
+            }),
+          ]
+        : []),
+    ]).start(({ finished }) => {
+      if (finished) onDismissed(notice.id);
+    });
+  };
+
+  const translateX = slide.interpolate({ inputRange: [0, 1], outputRange: [0, 72] });
+  const scale = slide.interpolate({ inputRange: [0, 1], outputRange: [1, 0.96] });
+
+  return (
+    <Animated.View
+      onLayout={(event) => {
+        if (!collapsing) {
+          measuredHeight.current = event.nativeEvent.layout.height;
+        }
+      }}
+      style={[
+        styles.rowWrap,
+        {
+          opacity,
+          transform: [{ translateX }, { scale }],
+        },
+        collapsing && { height, overflow: 'hidden' as const, marginBottom: 0 },
+      ]}
+    >
+      {/* The dismiss button sits beside the row, not inside it: a tap
+          area inside another is a button inside a button on the web. */}
+      <Pressable style={styles.row} onPress={() => onOpen(notice)}>
+        <View style={styles.iconCircle}>
+          <Icon size={18} color={BrandColors.onBrand} />
+        </View>
+        <View style={styles.text}>
+          <Text style={styles.title}>{notice.title}</Text>
+          <Text style={styles.body}>{notice.body}</Text>
+          <Text style={styles.time}>{ago(notice.createdAt)}</Text>
+        </View>
+        <View style={styles.dismissSpace} />
+      </Pressable>
+      <Pressable
+        style={styles.dismiss}
+        onPress={handleDismiss}
+        hitSlop={10}
+        accessibilityRole="button"
+        accessibilityLabel="Dismiss"
+      >
+        <X size={16} color={BrandColors.secondary} />
+      </Pressable>
+    </Animated.View>
+  );
+}
+
 export default function NotificationsScreen() {
   const router = useRouter();
   const { currentUser } = useAuth();
@@ -68,11 +193,21 @@ export default function NotificationsScreen() {
   const [notices, setNotices] = useState<Notice[] | null>(null);
   const [failed, setFailed] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [clearingAll, setClearingAll] = useState(false);
+  const [emptyOpacity] = useState(() => new Animated.Value(1));
+  const clearTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (clearTimer.current) clearTimeout(clearTimer.current);
+    };
+  }, []);
 
   const load = useCallback(async () => {
     if (!uid) return;
     try {
       setFailed(false);
+      setClearingAll(false);
       const list = await fetchNotices(uid);
       setNotices(list);
       // Opening the inbox counts as reading it; the dots stay on this visit only.
@@ -99,20 +234,49 @@ export default function NotificationsScreen() {
   }, [load]);
 
   const open = (notice: Notice) => {
+    if (clearingAll) return;
     markRead(uid, notice.id).catch(() => {});
     if (notice.type === 'friendRequests') router.push('/friends' as any);
     else if (notice.tripId) router.push(('/trips/' + notice.tripId) as any);
   };
 
-  const remove = (id: string) => {
-    setNotices((list) => (list ?? []).filter((n) => n.id !== id));
+  const finishRemove = (id: string) => {
+    setNotices((list) => {
+      const next = (list ?? []).filter((n) => n.id !== id);
+      if (next.length === 0) {
+        emptyOpacity.setValue(0);
+        Animated.timing(emptyOpacity, {
+          toValue: 1,
+          duration: 240,
+          easing: Easing.out(Easing.quad),
+          useNativeDriver: false,
+        }).start();
+      }
+      return next;
+    });
     dismissNotice(uid, id).catch((error) => console.warn('Could not dismiss:', error));
   };
 
   const clearAll = () => {
+    if (clearingAll) return;
     const all = notices ?? [];
-    setNotices([]);
+    if (!all.length) return;
+
+    setClearingAll(true);
     clearNotices(uid, all).catch((error) => console.warn('Could not clear:', error));
+
+    const totalMs = Math.min((all.length - 1) * 45, 270) + 230;
+    clearTimer.current = setTimeout(() => {
+      emptyOpacity.setValue(0);
+      setNotices([]);
+      setClearingAll(false);
+      Animated.timing(emptyOpacity, {
+        toValue: 1,
+        duration: 240,
+        easing: Easing.out(Easing.quad),
+        useNativeDriver: false,
+      }).start();
+    }, totalMs);
   };
 
   return (
@@ -121,8 +285,8 @@ export default function NotificationsScreen() {
         <BackButton onPress={() => router.back()} />
         <Text style={styles.headerTitle}>Notifications</Text>
         {!!notices?.length && (
-          <Pressable onPress={clearAll} accessibilityRole="button">
-            <Text style={styles.clear}>Clear all</Text>
+          <Pressable onPress={clearAll} disabled={clearingAll} accessibilityRole="button">
+            <Text style={[styles.clear, clearingAll && styles.clearDisabled]}>Clear all</Text>
           </Pressable>
         )}
       </View>
@@ -138,43 +302,26 @@ export default function NotificationsScreen() {
           ) : notices === null ? (
             <ListSkeleton rows={4} />
           ) : notices.length === 0 ? (
-            <EmptyState
-              icon={Bell}
-              title="You're all caught up"
-              message="Trip invites, friend requests, payment requests and reminders will show up here."
-              actionLabel="Notification settings"
-              onAction={() => router.push('/settings/notifications' as any)}
-            />
+            <Animated.View style={{ opacity: emptyOpacity }}>
+              <EmptyState
+                icon={Bell}
+                title="You're all caught up"
+                message="Trip invites, friend requests, payment requests and reminders will show up here."
+                actionLabel="Notification settings"
+                onAction={() => router.push('/settings/notifications' as any)}
+              />
+            </Animated.View>
           ) : (
-            notices.map((notice) => {
-              const Icon = ICONS[notice.type] ?? Bell;
-              return (
-                // The dismiss button sits beside the row, not inside it: a tap
-                // area inside another is a button inside a button on the web.
-                <View key={notice.id} style={styles.rowWrap}>
-                  <Pressable style={styles.row} onPress={() => open(notice)}>
-                    <View style={styles.iconCircle}>
-                      <Icon size={18} color={BrandColors.onBrand} />
-                    </View>
-                    <View style={styles.text}>
-                      <Text style={styles.title}>{notice.title}</Text>
-                      <Text style={styles.body}>{notice.body}</Text>
-                      <Text style={styles.time}>{ago(notice.createdAt)}</Text>
-                    </View>
-                    <View style={styles.dismissSpace} />
-                  </Pressable>
-                  <Pressable
-                    style={styles.dismiss}
-                    onPress={() => remove(notice.id)}
-                    hitSlop={10}
-                    accessibilityRole="button"
-                    accessibilityLabel="Dismiss"
-                  >
-                    <X size={16} color={BrandColors.secondary} />
-                  </Pressable>
-                </View>
-              );
-            })
+            notices.map((notice, index) => (
+              <NoticeRow
+                key={notice.id}
+                notice={notice}
+                index={index}
+                clearingAll={clearingAll}
+                onOpen={open}
+                onDismissed={finishRemove}
+              />
+            ))
           )}
         </View>
       </ScrollView>
@@ -198,9 +345,10 @@ const styles = themedStyles(() => ({
     color: BrandColors.primary,
   },
   clear: { fontFamily: 'PlusJakartaSans-Medium', fontSize: 14, color: BrandColors.secondary },
+  clearDisabled: { opacity: 0.4 },
   scroll: { paddingHorizontal: Spacing.four, paddingBottom: Spacing.five },
-  container: { width: '100%', maxWidth: MaxContentWidth, alignSelf: 'center', gap: Spacing.two },
-  rowWrap: { position: 'relative' },
+  container: { width: '100%', maxWidth: MaxContentWidth, alignSelf: 'center' },
+  rowWrap: { position: 'relative', marginBottom: Spacing.two },
   dismissSpace: { width: 16, height: 16 },
   dismiss: { position: 'absolute', top: Spacing.three, right: Spacing.three },
   row: {
