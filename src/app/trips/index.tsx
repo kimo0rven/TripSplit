@@ -7,6 +7,7 @@ import ListSkeleton from '@/components/ui/list-skeleton';
 import PrimaryButton from '@/components/Button/primary-button';
 import NavBar from '@/components/Navbar/Nav';
 import PageHeader from '@/components/ui/page-header';
+import TabSlider from '@/components/ui/tab-slider';
 import TripListCard from '@/components/trip/trip-list-card';
 import { BrandColors, Spacing } from '@/constants/theme';
 import { useActiveTrip } from '@/hooks/use-active-trip';
@@ -42,7 +43,7 @@ import {
   Ticket,
   Users,
 } from 'lucide-react-native';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, RefreshControl, ScrollView, Text, View } from 'react-native';
 import { themedStyles } from '@/constants/themed-styles';
 
@@ -97,6 +98,14 @@ export default function TripsScreen() {
   const [leaveTarget, setLeaveTarget] = useState<Trip | null>(null);
   const [leaving, setLeaving] = useState(false);
   const [leaveError, setLeaveError] = useState('');
+  const handoffTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(
+    () => () => {
+      if (handoffTimer.current) clearTimeout(handoffTimer.current);
+    },
+    [],
+  );
 
   // Status and the settled badge need a look inside each trip, so they fill in
   // after the list itself has appeared.
@@ -229,8 +238,13 @@ export default function TripsScreen() {
           icon: LogOut,
           danger: true,
           run: () => {
+            const target = menuTrip;
             setLeaveError('');
-            setLeaveTarget(menuTrip);
+            if (handoffTimer.current) clearTimeout(handoffTimer.current);
+            handoffTimer.current = setTimeout(() => {
+              handoffTimer.current = null;
+              setLeaveTarget(target);
+            }, 220);
           },
         },
       ]
@@ -253,7 +267,7 @@ export default function TripsScreen() {
                 title="Create a trip"
                 onPress={() => router.push('/trips/create' as any)}
                 buttonColor={BrandColors.base50}
-                textColor={BrandColors.primary}
+                textColor={BrandColors.onBrand}
                 borderColor={BrandColors.base50}
                 borderWidth={0}
               />
@@ -265,37 +279,26 @@ export default function TripsScreen() {
           </View>
 
           {trips.length > 0 && (
-            <View style={styles.chipRow}>
-              {CHIPS.map((chip) => {
-                const isOn = chip.value === filter;
-                return (
-                  <Pressable
-                    key={chip.value}
-                    style={[styles.chip, isOn && styles.chipOn]}
-                    onPress={() => setFilter(chip.value)}
-                    accessibilityRole="button"
-                    accessibilityState={{ selected: isOn }}
-                  >
-                    <Text style={[styles.chipText, isOn && styles.chipTextOn]} numberOfLines={1}>
-                      {chip.label}
-                    </Text>
-                  </Pressable>
-                );
-              })}
-            </View>
+            <TabSlider
+              items={CHIPS.map((chip) => ({ key: chip.value, label: chip.label }))}
+              value={filter === 'archived' ? null : filter}
+              onChange={(next) => setFilter(next as TripFilter)}
+            />
           )}
 
-          {trips.length > 1 && (
+          {(trips.length > 1 || archivedCount > 0 || filter === 'archived') && (
             <View style={styles.controls}>
-              <TextfieldLeftIcon
-                title=""
-                placeholder="Search trips"
-                value={query}
-                onChangeText={setQuery}
-                leftIcon={Search}
-              />
+              {trips.length > 1 && (
+                <TextfieldLeftIcon
+                  title=""
+                  placeholder="Search trips"
+                  value={query}
+                  onChangeText={setQuery}
+                  leftIcon={Search}
+                />
+              )}
               <View style={styles.sortRow}>
-                {archivedCount > 0 && (
+                {(archivedCount > 0 || filter === 'archived') && (
                   <Pressable
                     style={styles.sortButton}
                     hitSlop={8}
@@ -308,21 +311,23 @@ export default function TripsScreen() {
                     </Text>
                   </Pressable>
                 )}
-                <Pressable
-                  style={[styles.sortButton, styles.sortRight]}
-                  hitSlop={8}
-                  onPress={() => {
-                    const at = SORTS.findIndex((option) => option.value === sort);
-                    setSort(SORTS[(at + 1) % SORTS.length].value as TripSort);
-                  }}
-                  accessibilityRole="button"
-                  accessibilityLabel="Change sort order"
-                >
-                  <ArrowUpDown size={14} color={BrandColors.secondary} />
-                  <Text style={styles.controlLabel}>
-                    Sort: {SORTS.find((option) => option.value === sort)?.label}
-                  </Text>
-                </Pressable>
+                {trips.length > 1 && (
+                  <Pressable
+                    style={[styles.sortButton, styles.sortRight]}
+                    hitSlop={8}
+                    onPress={() => {
+                      const at = SORTS.findIndex((option) => option.value === sort);
+                      setSort(SORTS[(at + 1) % SORTS.length].value as TripSort);
+                    }}
+                    accessibilityRole="button"
+                    accessibilityLabel="Change sort order"
+                  >
+                    <ArrowUpDown size={14} color={BrandColors.secondary} />
+                    <Text style={styles.controlLabel}>
+                      Sort: {SORTS.find((option) => option.value === sort)?.label}
+                    </Text>
+                  </Pressable>
+                )}
               </View>
             </View>
           )}
@@ -415,7 +420,7 @@ export default function TripsScreen() {
         visible={!!leaveTarget}
         icon="leave"
         title="Leave this trip?"
-        message="You will be removed from this trip and will no longer see its expenses. If you own it, the person who joined first becomes the owner."
+        message="You will be removed from this trip and will no longer see its expenses. If you are the host, the person who joined first becomes the new host."
         confirmLabel="Leave trip"
         cancelLabel="Stay"
         busy={leaving}
@@ -473,32 +478,6 @@ const styles = themedStyles(() => ({
   },
   controls: {
     gap: Spacing.two,
-  },
-  chipRow: {
-    flexDirection: 'row',
-    gap: Spacing.one,
-  },
-  chip: {
-    flex: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingVertical: Spacing.two,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: BrandColors.border,
-  },
-  chipOn: {
-    backgroundColor: BrandColors.base200,
-    borderColor: BrandColors.base200,
-  },
-  chipText: {
-    fontFamily: 'PlusJakartaSans-Medium',
-    fontSize: 11,
-    color: BrandColors.secondary,
-  },
-  chipTextOn: {
-    color: BrandColors.onBrand,
-    fontFamily: 'PlusJakartaSans-Bold',
   },
   sortRow: {
     flexDirection: 'row',

@@ -87,7 +87,13 @@ export default function UserInputField({
   );
 }
 
-export function EmailField({ title, placeholder, value, onChangeText }: UserInputFieldProps) {
+export function EmailField({
+  title,
+  placeholder,
+  value,
+  onChangeText,
+  editable,
+}: UserInputFieldProps) {
   return (
     <UserInputField
       title={title}
@@ -96,6 +102,7 @@ export function EmailField({ title, placeholder, value, onChangeText }: UserInpu
       onChangeText={onChangeText}
       keyboardType="email-address"
       leftIcon={Mail}
+      editable={editable}
     />
   );
 }
@@ -108,6 +115,7 @@ export function TextField({
   keyboardType = 'default',
   multiline,
   minHeight,
+  editable,
 }: UserInputFieldProps) {
   return (
     <UserInputField
@@ -118,6 +126,7 @@ export function TextField({
       keyboardType={keyboardType}
       multiline={multiline}
       minHeight={minHeight}
+      editable={editable}
     />
   );
 }
@@ -129,6 +138,7 @@ export function TextfieldLeftIcon({
   leftIcon,
   onChangeText,
   keyboardType,
+  editable,
 }: UserInputFieldProps) {
   return (
     <UserInputField
@@ -138,11 +148,18 @@ export function TextfieldLeftIcon({
       onChangeText={onChangeText}
       leftIcon={leftIcon}
       keyboardType={keyboardType}
+      editable={editable}
     />
   );
 }
 
-export function PasswordField({ title, placeholder, value, onChangeText }: UserInputFieldProps) {
+export function PasswordField({
+  title,
+  placeholder,
+  value,
+  onChangeText,
+  editable,
+}: UserInputFieldProps) {
   return (
     <UserInputField
       title={title}
@@ -151,6 +168,7 @@ export function PasswordField({ title, placeholder, value, onChangeText }: UserI
       onChangeText={onChangeText}
       secureTextEntry={true}
       leftIcon={Lock}
+      editable={editable}
     />
   );
 }

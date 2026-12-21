@@ -6,12 +6,13 @@ export function convertAll(
 ): number | null {
   let total = 0;
   for (const { currency, amount } of amounts) {
+    if (!Number.isFinite(amount)) continue;
     if (currency === target) {
       total += amount;
       continue;
     }
     const rate = ratesFromTarget[currency];
-    if (!rate) return null;
+    if (!Number.isFinite(rate) || rate <= 0) return null;
     total += amount / rate;
   }
   return total;

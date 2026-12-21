@@ -17,6 +17,8 @@ interface BudgetSheetProps {
   currency: string;
   currentBudget: number;
   onSaved: (amount: number) => void;
+  /** Renders stacked inside a parent BottomSheet's `overlay` slot instead of a sibling Modal. */
+  nested?: boolean;
 }
 
 export default function BudgetSheet({
@@ -27,6 +29,7 @@ export default function BudgetSheet({
   currency,
   currentBudget,
   onSaved,
+  nested = false,
 }: BudgetSheetProps) {
   const [amountText, setAmountText] = useState('');
   const [saving, setSaving] = useState(false);
@@ -51,15 +54,19 @@ export default function BudgetSheet({
     } catch (err: any) {
       console.error('Failed to save budget:', err);
       setError(err?.message || 'Could not save the budget.');
+    } finally {
       setSaving(false);
     }
   };
 
   return (
     <BottomSheet
+      nested={nested}
       visible={visible}
       title="Trip budget"
-      onClose={onClose}
+      onClose={() => {
+        if (!saving) onClose();
+      }}
       footer={
         <>
           {!!error && <HelperText tone="error">{error}</HelperText>}
@@ -68,7 +75,7 @@ export default function BudgetSheet({
             title={saving ? 'Saving…' : 'Save budget'}
             onPress={handleSave}
             buttonColor={BrandColors.base50}
-            textColor={BrandColors.primary}
+            textColor={BrandColors.onBrand}
             borderColor={BrandColors.base50}
             borderWidth={0}
             disabled={saving}

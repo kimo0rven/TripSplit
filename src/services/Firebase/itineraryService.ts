@@ -1,4 +1,4 @@
-import { newId, readPath, removeAt, writeAt, writeUpdates } from '@/services/offline/offlineStore';
+import { newId, readPath, writeAt, writeUpdates } from '@/services/offline/offlineStore';
 import { EditLogEntry, ItineraryItem } from '@/types/expenses';
 import { EditContext, buildEntry, diffItinerary, historyOf, serializeEntry } from '@/utils/editLog';
 import { todayKey } from '@/utils/money';
@@ -131,7 +131,8 @@ export const fetchItinerary = async (tripId: string): Promise<ItineraryItem[]> =
 export const deleteItineraryItem = async (tripId: string, itemId: string): Promise<void> => {
   if (!tripId || !itemId) throw new Error('No plan was selected.');
   await assertTripOpen(tripId);
-  const doomed = await readPath(`trips/${tripId}/itinerary/${itemId}`);
+  const all = (await readPath(`trips/${tripId}/itinerary`)) as Record<string, unknown> | null;
+  const doomed = all?.[itemId];
   await writeUpdates({
     [`trips/${tripId}/itinerary/${itemId}`]: null,
     ...(doomed && typeof doomed === 'object'

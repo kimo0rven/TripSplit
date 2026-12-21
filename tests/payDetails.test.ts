@@ -25,6 +25,7 @@ test('the title is the bank or service when given', () => {
 test('problems are caught before saving', () => {
   assert.equal(payMethodProblem(gcash), '');
   assert.match(payMethodProblem({ ...gcash, number: '12345' }), /mobile number/);
+  assert.match(payMethodProblem({ ...gcash, number: 'abc' }), /mobile number/);
   assert.match(payMethodProblem({ ...gcash, number: '', qrUrl: undefined }), /number or a QR/);
   assert.match(
     payMethodProblem({ id: 'b', kind: 'bank', accountName: 'K', number: '1' }),
@@ -32,10 +33,20 @@ test('problems are caught before saving', () => {
   );
   assert.match(payMethodProblem({ ...gcash, accountName: ' ' }), /name on the account/);
   assert.equal(payMethodProblem({ ...gcash, number: '', qrUrl: 'https://x/qr.png' }), '');
+  assert.equal(
+    payMethodProblem({ id: 'c', kind: 'bank', provider: 'BPI', accountName: 'Kim', number: '' }),
+    '',
+  );
+  assert.equal(
+    payMethodProblem({ id: 'd', kind: 'other', provider: 'PayPal', accountName: 'Kim', number: '' }),
+    '',
+  );
 });
 
 test('stored methods are cleaned, whatever shape they come in', () => {
   assert.deepEqual(cleanPayMethods({ x: { ...gcash, accountName: ' Kim V. ' } }), [gcash]);
+  const bankNoNum = { id: 'b', kind: 'bank' as const, provider: 'BPI', accountName: 'Kim', number: '' };
+  assert.deepEqual(cleanPayMethods([bankNoNum]), [bankNoNum]);
   assert.deepEqual(cleanPayMethods([{ id: 'z', kind: 'crypto', number: '1' }, null, 'junk']), []);
   assert.deepEqual(cleanPayMethods(null), []);
 });

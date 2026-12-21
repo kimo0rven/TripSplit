@@ -112,12 +112,21 @@ test('times fall into parts of the day, and untimed expenses are counted', () =>
 });
 
 test('settling up shows what is still owed and what was paid back', () => {
-  const payments = [{ from: 'ana', to: 'kim', amount: 300, settledOn: '2026-11-02' }];
+  const payments = [
+    { from: 'ana', to: 'kim', amount: 300, settledOn: '2026-11-02' },
+    { from: 'ana', to: 'kim', amount: 100, settledOn: '2026-11-02', status: 'pending' },
+    { from: 'ana', to: 'kim', amount: 50, settledOn: '2026-11-02', status: 'declined' },
+  ];
   const points = settleProgress(expenses, payments, ['2026-11-01', '2026-11-02'], '2026-11-02');
   // Day 1: kim paid 900 and owes 600 → kim is owed 300.
   assert.deepEqual(points[0], { day: '2026-11-01', outstanding: 300, paidBack: 0 });
-  // Day 2: kim +100 more, then ana pays 300 back → kim is owed 100.
+  // Day 2: kim +100 more, then ana pays 300 confirmed (pending/declined ignored) → kim is owed 100.
   assert.deepEqual(points[1], { day: '2026-11-02', outstanding: 100, paidBack: 300 });
+});
+
+test('invalid clock strings are rejected by dayPartOf', () => {
+  assert.equal(dayPartOf('25:00'), null);
+  assert.equal(dayPartOf('12:60'), null);
 });
 
 test('chart tops are round numbers', () => {

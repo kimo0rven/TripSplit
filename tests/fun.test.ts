@@ -1,13 +1,18 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  EMPTY_ELIMINATION,
+  eliminateFromWheel,
   pickRandomPayer,
+  resetWheelEliminations,
+  restoreToWheel,
   scoreGuesses,
   sliceAtPointer,
   spinTargetRotation,
   wheelLanding,
   tripAwards,
   tripCountdown,
+  undoWheelChange,
   wheelAngleFor,
   yearInReview,
 } from '../src/utils/fun.ts';
@@ -236,4 +241,31 @@ test('the slice under the pointer follows the ring', () => {
   // Turning the ring 90 degrees clockwise brings the last slice to the top.
   assert.equal(sliceAtPointer(90, 4), 3);
   assert.equal(sliceAtPointer(-90, 4), 1);
+});
+
+/* ---------------------------------------------------------------- */
+/* Wheel elimination                                                 */
+/* ---------------------------------------------------------------- */
+
+test('wheel elimination removes, restores, undoes, and resets cleanly', () => {
+  const s1 = eliminateFromWheel(EMPTY_ELIMINATION, 'a');
+  const s2 = eliminateFromWheel(s1, 'b');
+  assert.deepEqual(s2.eliminatedIds, ['a', 'b']);
+
+  // Duplicate elimination is a no-op.
+  assert.equal(eliminateFromWheel(s2, 'b'), s2);
+
+  // Restore a specific participant from the middle.
+  const s3 = restoreToWheel(s2, 'a');
+  assert.deepEqual(s3.eliminatedIds, ['b']);
+
+  // Undo reverses the restore.
+  const s4 = undoWheelChange(s3);
+  assert.deepEqual(s4.eliminatedIds, ['a', 'b']);
+
+  // Reset clears everyone, and Undo restores the pre-reset lineup.
+  const s5 = resetWheelEliminations(s4);
+  assert.deepEqual(s5.eliminatedIds, []);
+  const s6 = undoWheelChange(s5);
+  assert.deepEqual(s6.eliminatedIds, ['a', 'b']);
 });

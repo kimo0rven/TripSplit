@@ -361,7 +361,7 @@ const styles = themedStyles(() => ({
     bottom: 3,
     left: 0,
     right: 0,
-    backgroundColor: BrandColors.base200,
+    backgroundColor: BrandColors.tint200,
   },
   bandStart: {
     left: '50%',

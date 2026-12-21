@@ -20,6 +20,7 @@ export default function LoginScreen() {
   const [loading, setLoading] = useState(false);
 
   const handleLogin = async () => {
+    if (loading) return;
     setError('');
 
     if (!email.trim() || !password) {
@@ -31,7 +32,12 @@ export default function LoginScreen() {
 
     try {
       const user = await signIn(email, password);
-      router.replace((mustVerify(user) ? '/verify-email' : '/dashboard') as any);
+      const nextRoute = mustVerify(user)
+        ? '/verify-email'
+        : !user.displayName?.trim()
+          ? '/account-setup'
+          : '/dashboard';
+      router.replace(nextRoute as any);
     } catch (err: any) {
       console.warn('Login failed:', err?.code ?? err);
       setError(mapFirebaseError(err?.code));
@@ -53,7 +59,9 @@ export default function LoginScreen() {
         >
           <View style={styles.contentWrapper}>
             <View style={styles.backButtonContainer}>
-              <Back onPress={() => router.back()} />
+              <Back
+                onPress={() => (router.canGoBack() ? router.back() : router.replace('/' as any))}
+              />
             </View>
 
             <View style={styles.sectionContainer}>
@@ -93,7 +101,7 @@ export default function LoginScreen() {
                 onPress={handleLogin}
                 title={loading ? 'Logging In...' : 'Log In'}
                 buttonColor={BrandColors.base50}
-                textColor={BrandColors.primary}
+                textColor={BrandColors.onBrand}
                 borderColor={BrandColors.base50}
                 borderWidth={0}
                 disabled={loading}

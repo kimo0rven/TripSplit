@@ -1,4 +1,5 @@
 import PrimaryButton from '@/components/Button/primary-button';
+import ExpenseDetailSheet from '@/components/trip/expense-detail-sheet';
 import { AmountPicker } from '@/components/trip/settle/amount-picker';
 import { CoversList } from '@/components/trip/settle/covers-list';
 import { PayToCard } from '@/components/trip/settle/pay-to-card';
@@ -6,6 +7,7 @@ import { DebtSwitcher, PartiesHeader } from '@/components/trip/settle/parties-he
 import { PaymentMethodCard, type MethodKey } from '@/components/trip/settle/payment-method-card';
 import { ProofPicker } from '@/components/trip/settle/proof-picker';
 import BottomSheet from '@/components/ui/bottom-sheet';
+import PhotoViewerSheet from '@/components/ui/photo-viewer-sheet';
 import { HelperText } from '@/components/ui/card';
 import { TextField } from '@/components/ui/text-input-field';
 import { BrandColors, Spacing } from '@/constants/theme';
@@ -16,7 +18,14 @@ import {
   updateSettlement,
 } from '@/services/Firebase/settlementService';
 import { isConnected } from '@/services/offline/offlineStore';
+import {
+  pendingPhotosFor,
+  queuePhotoUpload,
+  removePendingPhotosByUri,
+  resolvePhotoUris,
+} from '@/services/offline/photoQueue';
 import { uploadReceipt } from '@/services/Supabase/receiptService';
+import { buildFileName } from '@/services/Supabase/uploadFile';
 import { DebtEdge, Expense, Settlement } from '@/types/expenses';
 import { TripMember } from '@/types/trips';
 import { computeBalances, countsTowardBalance, simplifyDebts } from '@/utils/balance';
@@ -107,6 +116,8 @@ export default function SettleSheet({
   const [error, setError] = useState('');
   /** A likely repeat of a payment already recorded, waiting for a second tap. */
   const [repeat, setRepeat] = useState<{ key: string; text: string } | null>(null);
+  const [detailExpenseId, setDetailExpenseId] = useState<string | null>(null);
+  const [qrView, setQrView] = useState<{ uri: string; title: string } | null>(null);
 
   /**
    * What is still to pay between two people: the simplified debt, less any
@@ -143,7 +154,10 @@ export default function SettleSheet({
       setMethod(saved && !saved.cash ? 'transfer' : 'cash');
       setSavedMethod(saved && !saved.cash ? (settlement.method ?? '') : '');
       setAccountId('');
-      setProofUris(settlement.proofUrls ?? []);
+      const queued = pendingPhotosFor(`trips/${tripId}/settlements/${settlement.id}`).map(
+        (item) => item.localUri,
+      );
+      setProofUris([...(settlement.proofUrls ?? []), ...queued]);
     } else {
       const fallback = preselect?.to ? null : debtsWithMe(edges, currentUserId)[0];
       const nextFrom = preselect?.from || fallback?.from || currentUserId || '';
@@ -166,6 +180,8 @@ export default function SettleSheet({
     setError('');
     setRepeat(null);
     setSaving(false);
+    setDetailExpenseId(null);
+    setQrView(null);
     // Only a fresh open resets the form; later debt updates must not wipe it.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visible, settlement?.id, preselect?.from, preselect?.to, preselect?.amount, currentUserId]);
@@ -217,9 +233,11 @@ export default function SettleSheet({
   const problemNow = () =>
     !to
       ? 'There is nobody to pay right now.'
-      : debt <= 0.005 && pendingNow > 0
-        ? `${nameOf(from)} already sent ${nameOf(to)} ${money(pendingNow)}, which covers it. It's waiting for ${nameOf(to).split(' ')[0]} to confirm.`
-        : amountProblem(amount, debt, { from: nameOf(from), to: nameOf(to), money });
+      : !settlement && from !== currentUserId && to !== currentUserId
+        ? 'Only the person paying or receiving can record this payment.'
+        : debt <= 0.005 && pendingNow > 0
+          ? `${nameOf(from)} already sent ${nameOf(to)} ${money(pendingNow)}, which covers it. It's waiting for ${nameOf(to).split(' ')[0]} to confirm.`
+          : amountProblem(amount, debt, { from: nameOf(from), to: nameOf(to), money });
 
   const repeatKey = `${from}>${to}:${Math.round(amount * 100)}`;
   const repeatShown = repeat?.key === repeatKey ? repeat.text : '';
@@ -301,39 +319,57 @@ export default function SettleSheet({
       return;
     }
 
-    if (!settlement) {
-      setSaving(true);
-      const fine = await checkAgainstLatest();
-      setSaving(false);
-      if (!fine) return;
-    }
-
-    const paid = storedPayment(PAYMENT_CHOICES[method === 'cash' ? 0 : 1], savedMethod);
-    // A non-cash payment must name how it was paid: the account picked
-    // ("GCash", "BPI"), or simply "Transfer" when they have none saved.
-    if (!paid.isCash && !paid.method) paid.method = 'Transfer';
-
     setSaving(true);
     try {
-      const proofUrls: string[] = [];
-      for (const uri of proofUris) {
-        if (/^https?:\/\//.test(uri)) {
-          proofUrls.push(uri);
-          continue;
-        }
-        try {
-          proofUrls.push(await uploadReceipt(uri, tripId));
-        } catch (uploadError: any) {
-          console.error('Failed to upload payment photo:', uploadError);
-          setError(
-            'A photo could not be uploaded, so the payment was not saved. (' +
-              (uploadError?.message || 'Upload failed') +
-              ')',
-          );
-          setSaving(false);
-          return;
-        }
+      if (!settlement) {
+        const fine = await checkAgainstLatest();
+        if (!fine) return;
       }
+
+      const paid = storedPayment(PAYMENT_CHOICES[method === 'cash' ? 0 : 1], savedMethod);
+      // A non-cash payment must name how it was paid: the account picked
+      // ("GCash", "BPI"), or simply "Transfer" when they have none saved.
+      if (!paid.isCash && !paid.method) paid.method = 'Transfer';
+
+      const existingQueued = settlement
+        ? pendingPhotosFor(`trips/${tripId}/settlements/${settlement.id}`).map(
+            (item) => item.localUri,
+          )
+        : [];
+      let proofUrls: string[] = [];
+      let photosToQueue: string[] = [];
+      let removedQueued: string[] = [];
+      try {
+        const resolved = await resolvePhotoUris(proofUris, existingQueued, (uri) =>
+          uploadReceipt(uri, tripId),
+        );
+        proofUrls = resolved.uploadedUrls;
+        photosToQueue = resolved.toQueue;
+        removedQueued = resolved.removedQueuedUris;
+      } catch (uploadError: any) {
+        console.error('Failed to upload payment photo:', uploadError);
+        setError(
+          'A photo could not be uploaded, so the payment was not saved. (' +
+            (uploadError?.message || 'Upload failed') +
+            ')',
+        );
+        return;
+      }
+
+      const queuePhotosFor = async (settlementId: string) => {
+        const recordPath = `trips/${tripId}/settlements/${settlementId}`;
+        if (removedQueued.length) {
+          await removePendingPhotosByUri(recordPath, removedQueued).catch(() => {});
+        }
+        for (const localUri of photosToQueue) {
+          await queuePhotoUpload({
+            localUri,
+            storagePath: `receipts/${tripId}/${buildFileName(localUri)}`,
+            recordPath,
+            field: 'proofUrls',
+          }).catch((err) => console.warn('Could not queue offline proof photo:', err));
+        }
+      };
 
       if (settlement) {
         const names = Object.fromEntries(members.map((m) => [m.id, m.fullname]));
@@ -352,6 +388,7 @@ export default function SettleSheet({
           },
           { currency, names, by: currentUserId, byName: names[currentUserId] || 'Someone' },
         );
+        await queuePhotosFor(updated.id);
         onSaved(updated);
         onClose();
         return;
@@ -369,11 +406,13 @@ export default function SettleSheet({
         note,
         createdBy: currentUserId,
       });
+      await queuePhotosFor(saved.id);
       onSaved(saved);
       onClose();
     } catch (err: any) {
       console.error('Failed to save settlement:', err);
       setError(err?.message || 'Could not record that payment.');
+    } finally {
       setSaving(false);
     }
   };
@@ -386,7 +425,8 @@ export default function SettleSheet({
         ? 'Record anyway'
         : 'Record payment';
 
-  const footerDisabled = saving || !to;
+  const footerDisabled =
+    saving || !to || (!settlement && from !== currentUserId && to !== currentUserId);
 
   const pickDebt = (edge: DebtEdge) => {
     setFrom(edge.from);
@@ -396,11 +436,41 @@ export default function SettleSheet({
     setError('');
   };
 
+  const detailExpense =
+    visible && detailExpenseId && expenses
+      ? (expenses.find((entry) => entry.id === detailExpenseId) ?? null)
+      : null;
+  const activeQr = visible ? qrView : null;
+
   return (
     <BottomSheet
       visible={visible}
       title={settlement ? 'Edit payment' : 'Settle up'}
-      onClose={onClose}
+      onClose={() => {
+        if (!saving) {
+          setDetailExpenseId(null);
+          setQrView(null);
+          onClose();
+        }
+      }}
+      overlay={
+        <>
+          <ExpenseDetailSheet
+            nested
+            expense={detailExpense}
+            onClose={() => setDetailExpenseId(null)}
+            members={members}
+            currency={currency}
+            currentUserId={currentUserId}
+          />
+          <PhotoViewerSheet
+            uri={activeQr?.uri ?? null}
+            title={activeQr?.title}
+            tripId={tripId}
+            onClose={() => setQrView(null)}
+          />
+        </>
+      }
       footer={
         <>
           {!!error && <HelperText tone="error">{error}</HelperText>}
@@ -409,7 +479,7 @@ export default function SettleSheet({
             title={footerTitle}
             onPress={handleSave}
             buttonColor={BrandColors.base50}
-            textColor={BrandColors.primary}
+            textColor={BrandColors.onBrand}
             borderColor={BrandColors.base50}
             borderWidth={0}
             disabled={footerDisabled}
@@ -474,6 +544,7 @@ export default function SettleSheet({
             empty={`No expense shares left to pay. This amount is extra and goes on ${
               from === currentUserId ? 'your' : `${labelOf(from)}’s`
             } balance.`}
+            onSelectExpenseId={expenses ? setDetailExpenseId : undefined}
           />
         )}
 
@@ -493,6 +564,7 @@ export default function SettleSheet({
                 compact
                 noTitle
                 selectedId={accountId}
+                onOpenQr={(uri, title) => setQrView({ uri, title })}
                 onSelect={(account) => {
                   setAccountId(account.id);
                   setSavedMethod(payMethodTitle(account));

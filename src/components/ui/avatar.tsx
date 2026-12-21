@@ -1,6 +1,6 @@
 import { avatarColorFor } from '@/constants/avatar-colors';
 import { CAP_CENTER_OFFSET_RATIO } from '@/constants/typography';
-import { Image } from 'expo-image';
+import SmartImage from '@/components/ui/smart-image';
 import { useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { themedStyles } from '@/constants/themed-styles';
@@ -49,8 +49,8 @@ export default function Avatar({ name, size = 40, photoURL }: AvatarProps) {
         {initial}
       </Text>
       {!!photoURL && failedUrl !== photoURL && (
-        <Image
-          source={{ uri: photoURL }}
+        <SmartImage
+          uri={photoURL}
           style={StyleSheet.absoluteFill}
           contentFit="cover"
           onError={() => setFailedUrl(photoURL)}

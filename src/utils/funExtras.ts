@@ -47,16 +47,18 @@ export function toggleReaction(current: ReactionMap, emoji: string, memberId: st
     map[key] = Array.isArray(people) ? [...people] : [];
   });
 
-  const mine = map[emoji] ?? [];
-  const had = mine.includes(memberId);
+  const had = (map[emoji] ?? []).includes(memberId);
 
   // One reaction per person per expense, the way a chat works: picking a new
-  // face means you changed your mind, not that you left two.
+  // face means you changed your mind, not that you left two. Remove only this
+  // member from every emoji so other members' reactions stay intact.
   Object.keys(map).forEach((key) => {
-    map[key] = key === emoji ? [] : map[key].filter((id) => id !== memberId);
+    map[key] = map[key].filter((id) => id !== memberId);
   });
 
-  map[emoji] = had ? [] : [...mine, memberId];
+  if (!had) {
+    map[emoji] = [...(map[emoji] ?? []), memberId];
+  }
 
   // Empty entries are removed, so a stored expense does not fill up with
   // leftover keys nobody reacted to.
@@ -82,8 +84,10 @@ export function reactionRows(
   members: TripMember[],
   currentUserId: string,
 ): ReactionRow[] {
-  const nameOf = (id: string) =>
-    members.find((member) => member.id === id)?.fullname.split(' ')[0] ?? 'Someone';
+  const nameOf = (id: string) => {
+    const raw = members.find((member) => member.id === id)?.fullname?.trim();
+    return raw ? raw.split(/\s+/)[0] : 'Someone';
+  };
 
   return Object.entries(current ?? {})
     .filter(([emoji, people]) => isReaction(emoji) && Array.isArray(people) && people.length > 0)
@@ -245,9 +249,10 @@ export function rouletteSummary(
   return Object.entries(shares)
     .map(([memberId, amount]) => {
       const member = members.find((entry) => entry.id === memberId);
+      const first = member?.fullname?.trim().split(/\s+/)[0];
       return {
         memberId,
-        name: member?.fullname.split(' ')[0] ?? 'Someone',
+        name: first || 'Someone',
         amount,
         label: formatMoney(amount),
       };

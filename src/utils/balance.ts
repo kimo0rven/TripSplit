@@ -36,15 +36,21 @@ export const computeBalances = (
 ): MemberBalance[] => {
   const paid: Record<string, number> = {};
   const owed: Record<string, number> = {};
+  const settledOut: Record<string, number> = {};
+  const settledIn: Record<string, number> = {};
 
   memberIds.forEach((id) => {
     paid[id] = 0;
     owed[id] = 0;
+    settledOut[id] = 0;
+    settledIn[id] = 0;
   });
 
   const ensure = (id: string) => {
     if (paid[id] === undefined) paid[id] = 0;
     if (owed[id] === undefined) owed[id] = 0;
+    if (settledOut[id] === undefined) settledOut[id] = 0;
+    if (settledIn[id] === undefined) settledIn[id] = 0;
   };
 
   expenses.forEach((expense) => {
@@ -64,15 +70,15 @@ export const computeBalances = (
     const amount = cents(settlement.amount);
     ensure(settlement.from);
     ensure(settlement.to);
-    paid[settlement.from] += amount;
-    owed[settlement.to] += amount;
+    settledOut[settlement.from] += amount;
+    settledIn[settlement.to] += amount;
   });
 
   return Object.keys(paid).map((memberId) => ({
     memberId,
     paid: paid[memberId] / 100,
     owed: owed[memberId] / 100,
-    net: (paid[memberId] - owed[memberId]) / 100,
+    net: (paid[memberId] - owed[memberId] + settledOut[memberId] - settledIn[memberId]) / 100,
   }));
 };
 
@@ -120,13 +126,13 @@ export const simplifyDebts = (
   payments: { from: string; to: string; status?: string; createdAt?: string }[] = [],
 ): DebtEdge[] => {
   const creditors = balances
-    .filter((balance) => Math.round(balance.net * 100) > 0)
-    .map((balance) => ({ id: balance.memberId, amount: Math.round(balance.net * 100) }))
+    .map((balance) => ({ id: balance.memberId, amount: cents(balance.net) }))
+    .filter((entry) => entry.amount > 0)
     .sort((a, b) => b.amount - a.amount);
 
   const debtors = balances
-    .filter((balance) => Math.round(balance.net * 100) < 0)
-    .map((balance) => ({ id: balance.memberId, amount: -Math.round(balance.net * 100) }))
+    .map((balance) => ({ id: balance.memberId, amount: -cents(balance.net) }))
+    .filter((entry) => entry.amount > 0)
     .sort((a, b) => b.amount - a.amount);
 
   const edges: DebtEdge[] = [];

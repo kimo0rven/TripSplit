@@ -1,4 +1,5 @@
 import BackButton from '@/components/Button/back-button';
+import { useSafeBack } from '@/hooks/use-safe-back';
 import PrimaryButton from '@/components/Button/primary-button';
 import ChangePasswordSheet from '@/components/profile/change-password-sheet';
 import DeleteAccountSheet from '@/components/profile/delete-account-sheet';
@@ -36,7 +37,7 @@ import { handleLogout } from '@/utils/logout';
 import { formatBytes } from '@/utils/format';
 import Constants from 'expo-constants';
 import * as Updates from 'expo-updates';
-import { useRouter } from 'expo-router';
+import { useFocusEffect, useRouter } from 'expo-router';
 import {
   Bell,
   ChevronRight,
@@ -50,7 +51,7 @@ import {
   Trash2,
   UserRound,
 } from 'lucide-react-native';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Platform, Pressable, ScrollView, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { themedStyles } from '@/constants/themed-styles';
@@ -58,6 +59,7 @@ import { themedStyles } from '@/constants/themed-styles';
 export default function SettingsScreen() {
   const router = useRouter();
   const { currentUser } = useAuth();
+  const goBack = useSafeBack('/dashboard');
 
   const [profileOpen, setProfileOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
@@ -75,7 +77,38 @@ export default function SettingsScreen() {
   const [cacheEntries, setCacheEntries] = useState(0);
   const [clearing, setClearing] = useState(false);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const { isUpdatePending, isDownloading: otaDownloading } = Updates.useUpdates();
+  const otaPending = !__DEV__ && Platform.OS !== 'web' && Updates.isEnabled && isUpdatePending;
+  const [updateNotice, setUpdateNotice] = useState<{
+    text: string;
+    tone: 'muted' | 'success' | 'error';
+  } | null>(null);
   const [, setVersion] = useState(0);
+  const noticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const updateNoticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(
+    () => () => {
+      if (noticeTimer.current) clearTimeout(noticeTimer.current);
+      if (updateNoticeTimer.current) clearTimeout(updateNoticeTimer.current);
+    },
+    [],
+  );
+
+  const showUpdateNotice = (
+    text: string,
+    tone: 'muted' | 'success' | 'error' = 'success',
+    sticky = false,
+  ) => {
+    setUpdateNotice({ text, tone });
+    if (updateNoticeTimer.current) clearTimeout(updateNoticeTimer.current);
+    updateNoticeTimer.current = sticky
+      ? null
+      : setTimeout(() => {
+          updateNoticeTimer.current = null;
+          setUpdateNotice(null);
+        }, 5000);
+  };
 
   const baseVersion = Constants.expoConfig?.version ?? '1.0.0';
   const otaTag =
@@ -84,22 +117,58 @@ export default function SettingsScreen() {
 
   const handleCheckUpdate = async () => {
     if (checkingUpdate) return;
-    if (__DEV__ || Platform.OS === 'web' || !Updates.isEnabled) {
-      flash('You are on the latest version.');
+    if (Platform.OS === 'web') {
+      if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+        setCheckingUpdate(true);
+        setUpdateNotice(null);
+        try {
+          const reg = await navigator.serviceWorker.getRegistration();
+          if (reg) {
+            await reg.update();
+            if (reg.waiting || reg.installing) {
+              showUpdateNotice('Update found — refresh to apply.', 'success');
+              return;
+            }
+          }
+          showUpdateNotice('You are on the latest version.', 'success');
+        } catch {
+          showUpdateNotice('Could not check for updates right now.', 'error');
+        } finally {
+          setCheckingUpdate(false);
+        }
+        return;
+      }
+      showUpdateNotice('You are on the latest version.', 'success');
+      return;
+    }
+    if (__DEV__ || !Updates.isEnabled) {
+      showUpdateNotice('You are on the latest version.', 'success');
+      return;
+    }
+    if (isUpdatePending) {
+      setCheckingUpdate(true);
+      showUpdateNotice('Restarting to apply update…', 'muted', true);
+      try {
+        await Updates.reloadAsync();
+      } catch {
+        showUpdateNotice('Could not restart right now. Close and reopen the app.', 'error');
+        setCheckingUpdate(false);
+      }
       return;
     }
     setCheckingUpdate(true);
+    setUpdateNotice(null);
     try {
       const result = await Updates.checkForUpdateAsync();
-      if (!result.isAvailable) {
-        flash('You are on the latest version.');
+      if (!result.isAvailable && !result.isRollBackToEmbedded) {
+        showUpdateNotice('You are on the latest version.', 'success');
         return;
       }
-      flash('Downloading update…');
+      showUpdateNotice('Downloading update…', 'muted', true);
       await Updates.fetchUpdateAsync();
       await Updates.reloadAsync();
     } catch {
-      flash('Could not check for updates right now.');
+      showUpdateNotice('Could not check for updates right now.', 'error');
     } finally {
       setCheckingUpdate(false);
     }
@@ -107,51 +176,75 @@ export default function SettingsScreen() {
 
   // Reading the saved copies walks every entry, so it is done once on open and
   // again after a clear, never during a render.
-  const readCacheSize = () => {
+  const readCacheSize = useCallback(() => {
     cacheSize()
       .then(({ bytes, entries }) => {
         setCacheBytes(bytes);
         setCacheEntries(entries);
       })
       .catch((err) => console.warn('Could not measure the saved data:', err));
-  };
-
-  useEffect(readCacheSize, []);
+  }, []);
 
   const handleClearCache = async () => {
+    if (clearing) return;
     setClearing(true);
-    const { cleared, keptWrites } = await clearCache();
-    setClearing(false);
-    setCacheOpen(false);
-    readCacheSize();
-    setNotice(
-      keptWrites > 0
-        ? `Cleared ${cleared} saved ${cleared === 1 ? 'item' : 'items'}. ${keptWrites} unsent ${keptWrites === 1 ? 'change is' : 'changes are'} still waiting to be sent.`
-        : `Cleared ${cleared} saved ${cleared === 1 ? 'item' : 'items'}.`,
-    );
+    try {
+      const { cleared, keptWrites } = await clearCache();
+      setCacheOpen(false);
+      readCacheSize();
+      flash(
+        keptWrites > 0
+          ? `Cleared ${cleared} saved ${cleared === 1 ? 'item' : 'items'}. ${keptWrites} unsent ${keptWrites === 1 ? 'change is' : 'changes are'} still waiting to be sent.`
+          : `Cleared ${cleared} saved ${cleared === 1 ? 'item' : 'items'}.`,
+      );
+    } catch (err) {
+      console.error('Could not clear saved data:', err);
+      flash('Could not clear saved data right now.');
+    } finally {
+      setClearing(false);
+    }
   };
 
   const canChangePassword = !!currentUser?.providerData?.some(
     (provider) => provider.providerId === 'password',
   );
 
-  useEffect(() => {
-    if (!currentUser) return;
-    fetchPrefs(currentUser.uid)
-      .then(setPrefs)
-      .catch((err) => console.warn('Could not read notification settings:', err));
-  }, [currentUser]);
+  useFocusEffect(
+    useCallback(() => {
+      readCacheSize();
+      if (!currentUser) return;
+      let active = true;
+      fetchPrefs(currentUser.uid)
+        .then((next) => {
+          if (active) setPrefs(next);
+        })
+        .catch((err) => console.warn('Could not read notification settings:', err));
+      return () => {
+        active = false;
+      };
+    }, [currentUser, readCacheSize]),
+  );
 
   useEffect(() => {
     if (!currentUser) return;
+    let active = true;
     getUserData<{ currency?: string }>(currentUser.uid)
-      .then((data) => data?.currency && setCurrency(data.currency))
+      .then((data) => {
+        if (active && data?.currency) setCurrency(data.currency);
+      })
       .catch((err) => console.warn('Could not read the default currency:', err));
+    return () => {
+      active = false;
+    };
   }, [currentUser]);
 
   const flash = (message: string) => {
     setNotice(message);
-    setTimeout(() => setNotice(''), 3000);
+    if (noticeTimer.current) clearTimeout(noticeTimer.current);
+    noticeTimer.current = setTimeout(() => {
+      noticeTimer.current = null;
+      setNotice('');
+    }, 3000);
   };
 
   const chooseCurrency = async (value: string) => {
@@ -194,7 +287,7 @@ export default function SettingsScreen() {
   return (
     <SafeAreaView style={styles.flex} edges={['top']}>
       <View style={styles.header}>
-        <BackButton onPress={() => router.back()} />
+        <BackButton onPress={goBack} />
         <Text style={styles.headerTitle}>Settings</Text>
       </View>
 
@@ -290,9 +383,20 @@ export default function SettingsScreen() {
               hint={
                 checkingUpdate
                   ? 'Checking for updates…'
-                  : Platform.OS !== 'web'
-                    ? 'Tap to check for updates'
-                    : undefined
+                  : otaDownloading
+                    ? 'Downloading update…'
+                    : otaPending
+                      ? 'Update ready — tap to restart'
+                      : updateNotice
+                        ? updateNotice.text
+                        : 'Tap to check for updates'
+              }
+              hintTone={
+                checkingUpdate || otaDownloading
+                  ? 'muted'
+                  : otaPending
+                    ? 'success'
+                    : (updateNotice?.tone ?? 'muted')
               }
               value={versionLabel}
               onPress={handleCheckUpdate}
@@ -326,7 +430,9 @@ export default function SettingsScreen() {
         icon="delete"
         busy={clearing}
         onConfirm={() => (cacheEntries === 0 ? setCacheOpen(false) : handleClearCache())}
-        onCancel={() => setCacheOpen(false)}
+        onCancel={() => {
+          if (!clearing) setCacheOpen(false);
+        }}
       />
 
       <DeleteAccountSheet visible={deleteOpen} onClose={() => setDeleteOpen(false)} />

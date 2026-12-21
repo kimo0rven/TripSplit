@@ -1,4 +1,4 @@
-import { BrandColors, Spacing } from '@/constants/theme';
+import { BrandColors, isDarkTheme, Spacing } from '@/constants/theme';
 import { themedStyles } from '@/constants/themed-styles';
 
 /**
@@ -44,6 +44,8 @@ export const styles = themedStyles(() => ({
     gap: Spacing.two,
   },
   payerRow: {
+    position: 'relative',
+    overflow: 'hidden',
     flexDirection: 'row',
     alignItems: 'center',
     gap: Spacing.two,
@@ -52,6 +54,18 @@ export const styles = themedStyles(() => ({
     borderRadius: 12,
     paddingHorizontal: Spacing.two,
     paddingVertical: Spacing.one,
+  },
+  myPayerRow: {
+    backgroundColor: isDarkTheme() ? 'rgba(254, 187, 27, 0.07)' : 'rgba(254, 187, 27, 0.10)',
+    paddingLeft: Spacing.two + 4,
+  },
+  myAccent: {
+    position: 'absolute',
+    left: 0,
+    top: 0,
+    bottom: 0,
+    width: 3.5,
+    backgroundColor: BrandColors.base50,
   },
   payerName: {
     flex: 1,
@@ -132,9 +146,21 @@ export const styles = themedStyles(() => ({
     backgroundColor: BrandColors.surfaceAlt,
   },
   splitRow: {
+    position: 'relative',
+    overflow: 'hidden',
     flexDirection: 'row',
     alignItems: 'center',
     gap: Spacing.two,
+    borderWidth: 1,
+    borderColor: 'transparent',
+    borderRadius: 10,
+    paddingHorizontal: Spacing.two,
+    paddingVertical: Spacing.one,
+  },
+  mySplitRow: {
+    borderColor: BrandColors.border,
+    backgroundColor: isDarkTheme() ? 'rgba(254, 187, 27, 0.07)' : 'rgba(254, 187, 27, 0.10)',
+    paddingLeft: Spacing.two + 4,
   },
   splitLeft: {
     flex: 1,

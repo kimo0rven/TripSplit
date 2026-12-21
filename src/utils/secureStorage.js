@@ -6,7 +6,11 @@ const isWeb = Platform.OS === 'web';
 
 export async function saveToken(token) {
   if (isWeb) {
-    globalThis.localStorage?.setItem('userToken', token);
+    try {
+      globalThis.localStorage?.setItem('userToken', token);
+    } catch {
+      // Safari private mode / restricted storage: Firebase Auth manages persistence itself.
+    }
     return;
   }
   await SecureStore.setItemAsync('userToken', token);
@@ -14,14 +18,22 @@ export async function saveToken(token) {
 
 export async function getToken() {
   if (isWeb) {
-    return globalThis.localStorage?.getItem('userToken') ?? null;
+    try {
+      return globalThis.localStorage?.getItem('userToken') ?? null;
+    } catch {
+      return null;
+    }
   }
   return await SecureStore.getItemAsync('userToken');
 }
 
 export async function deleteToken() {
   if (isWeb) {
-    globalThis.localStorage?.removeItem('userToken');
+    try {
+      globalThis.localStorage?.removeItem('userToken');
+    } catch {
+      // Ignore restricted storage errors on sign-out.
+    }
     return;
   }
   await SecureStore.deleteItemAsync('userToken');

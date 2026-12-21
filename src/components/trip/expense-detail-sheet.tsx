@@ -1,16 +1,18 @@
 import { rateText, readOriginal } from '@/utils/foreignAmount';
 import Avatar from '@/components/ui/avatar';
-import BottomSheet from '@/components/ui/bottom-sheet';
+import BottomSheet, { useBottomSheetHost } from '@/components/ui/bottom-sheet';
+import PhotoViewerSheet from '@/components/ui/photo-viewer-sheet';
 import { categoryLook } from '@/constants/expense-categories';
-import { BrandColors, Spacing } from '@/constants/theme';
+import { BrandColors, isDarkTheme, Spacing } from '@/constants/theme';
 import { Expense } from '@/types/expenses';
 import { categoryLabel } from '@/utils/balance';
 import { formatDay, formatLongDay, formatMoney, formatTime, receiptsOf } from '@/utils/money';
-import { Image } from 'expo-image';
+import SmartImage from '@/components/ui/smart-image';
+import { usePendingPhotosForItem } from '@/services/offline/photoQueue';
 import { useRouter } from 'expo-router';
 import { Clock, History, Pencil, Trash2 } from 'lucide-react-native';
-import { useState } from 'react';
-import { Modal, Pressable, ScrollView, Text, View } from 'react-native';
+import { useEffect, useRef, useState } from 'react';
+import { Pressable, ScrollView, Text, View } from 'react-native';
 import { themedStyles } from '@/constants/themed-styles';
 
 /** Just the fields needed to show someone in this sheet. */
@@ -39,6 +41,10 @@ interface ExpenseDetailSheetProps {
    * anything: you have to open the expense first.
    */
   onDelete?: (id: string, title: string) => void;
+  /** Optional link to jump into the trip this expense belongs to (used outside a trip page). */
+  tripLink?: { label: string; onPress: () => void };
+  /** Renders stacked inside a parent BottomSheet's `overlay` slot instead of a sibling Modal. */
+  nested?: boolean;
 }
 
 const SPLIT_LABEL: Record<string, string> = {
@@ -62,9 +68,34 @@ export default function ExpenseDetailSheet({
   currentUserId,
   onEdit,
   onDelete,
+  tripLink,
+  nested = false,
 }: ExpenseDetailSheetProps) {
   const router = useRouter();
+  const sheetHost = useBottomSheetHost();
   const [viewing, setViewing] = useState<string | null>(null);
+  const handoffTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(
+    () => () => {
+      if (handoffTimer.current) clearTimeout(handoffTimer.current);
+    },
+    [],
+  );
+
+  const afterClose = (fn: () => void) => {
+    setViewing(null);
+    onClose();
+    if (nested) {
+      fn();
+      return;
+    }
+    if (handoffTimer.current) clearTimeout(handoffTimer.current);
+    handoffTimer.current = setTimeout(() => {
+      handoffTimer.current = null;
+      fn();
+    }, 220);
+  };
 
   const nameOf = (id: string) => {
     if (id === currentUserId) return 'You';
@@ -86,9 +117,34 @@ export default function ExpenseDetailSheet({
 
   const percents = expense?.splitDetail?.input ?? {};
   const showPercent = expense?.splitMode === 'percentage';
+  const pendingReceipts = usePendingPhotosForItem('expenses', expense?.id);
+  const allReceipts = expense
+    ? [
+        ...receiptsOf(expense).map((uri) => ({ uri, queued: false })),
+        ...pendingReceipts.map((uri) => ({ uri, queued: true })),
+      ]
+    : [];
 
   return (
-    <BottomSheet visible={!!expense} title={expense?.title ?? ''} onClose={onClose}>
+    <BottomSheet
+      nested={nested}
+      visible={!!expense}
+      title={expense?.title ?? ''}
+      onClose={() => {
+        setViewing(null);
+        onClose();
+      }}
+      overlay={
+        <PhotoViewerSheet
+          uri={viewing}
+          uris={allReceipts.map((entry) => entry.uri)}
+          onSelect={setViewing}
+          title="Receipt photo"
+          onClose={() => setViewing(null)}
+        />
+      }
+      onOverlayRequestClose={viewing ? () => setViewing(null) : undefined}
+    >
       {!!expense && (
         <ScrollView
           contentContainerStyle={styles.content}
@@ -120,24 +176,34 @@ export default function ExpenseDetailSheet({
             </View>
           </View>
 
-          {receiptsOf(expense).length > 0 && (
-            <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+          {allReceipts.length > 0 && (
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              style={styles.receiptScroll}
+            >
               <View style={styles.receiptStrip}>
-                {receiptsOf(expense).map((uri) => (
+                {allReceipts.map((entry) => (
                   <Pressable
-                    key={uri}
-                    onPress={() => setViewing(uri)}
+                    key={entry.uri}
+                    onPress={() => setViewing(entry.uri)}
+                    style={styles.receiptWrap}
                     accessibilityRole="imagebutton"
                     accessibilityLabel="Open receipt photo"
                   >
-                    <Image
-                      source={{ uri }}
+                    <SmartImage
+                      uri={entry.uri}
                       style={[
                         styles.receipt,
-                        receiptsOf(expense).length === 1 ? styles.receiptSingle : null,
+                        allReceipts.length === 1 ? styles.receiptSingle : null,
                       ]}
                       contentFit="cover"
                     />
+                    {entry.queued && (
+                      <View style={styles.queuedPill}>
+                        <Text style={styles.queuedPillText}>Waiting to upload</Text>
+                      </View>
+                    )}
                   </Pressable>
                 ))}
               </View>
@@ -147,19 +213,23 @@ export default function ExpenseDetailSheet({
           {!!expense.items?.length && (
             <View style={styles.section}>
               <Text style={styles.sectionLabel}>Items</Text>
-              {expense.items.map((item) => (
-                <View key={item.id} style={styles.row}>
-                  <View style={styles.rowInfo}>
-                    <Text style={styles.rowName} numberOfLines={1}>
-                      {item.name}
-                    </Text>
-                    <Text style={styles.rowSub} numberOfLines={1}>
-                      {(item.sharedBy ?? []).map((id) => nameOf(id).split(' ')[0]).join(', ')}
-                    </Text>
+              {expense.items.map((item) => {
+                const isMine = Boolean(currentUserId && (item.sharedBy ?? []).includes(currentUserId));
+                return (
+                  <View key={item.id} style={[styles.row, isMine && styles.myRow]}>
+                    {isMine && <View style={styles.myAccent} pointerEvents="none" />}
+                    <View style={styles.rowInfo}>
+                      <Text style={styles.rowName} numberOfLines={1}>
+                        {item.name}
+                      </Text>
+                      <Text style={styles.rowSub} numberOfLines={1}>
+                        {(item.sharedBy ?? []).map((id) => nameOf(id).split(' ')[0]).join(', ')}
+                      </Text>
+                    </View>
+                    <Text style={styles.rowAmount}>{formatMoney(item.amount, currency)}</Text>
                   </View>
-                  <Text style={styles.rowAmount}>{formatMoney(item.amount, currency)}</Text>
-                </View>
-              ))}
+                );
+              })}
             </View>
           )}
 
@@ -170,19 +240,23 @@ export default function ExpenseDetailSheet({
             {payers.length === 0 ? (
               <Text style={styles.emptyLine}>Nobody recorded as paying this.</Text>
             ) : (
-              payers.map(([id, amount]) => (
-                <View key={id} style={styles.row}>
-                  <Avatar
-                    name={members.find((m) => m.id === id)?.fullname ?? '?'}
-                    size={32}
-                    photoURL={members.find((m) => m.id === id)?.photoURL}
-                  />
-                  <Text style={styles.rowName} numberOfLines={1}>
-                    {nameOf(id)}
-                  </Text>
-                  <Text style={styles.rowAmount}>{formatMoney(amount, currency)}</Text>
-                </View>
-              ))
+              payers.map(([id, amount]) => {
+                const isMine = id === currentUserId;
+                return (
+                  <View key={id} style={[styles.row, isMine && styles.myRow]}>
+                    {isMine && <View style={styles.myAccent} pointerEvents="none" />}
+                    <Avatar
+                      name={members.find((m) => m.id === id)?.fullname ?? '?'}
+                      size={32}
+                      photoURL={members.find((m) => m.id === id)?.photoURL}
+                    />
+                    <Text style={styles.rowName} numberOfLines={1}>
+                      {nameOf(id)}
+                    </Text>
+                    <Text style={styles.rowAmount}>{formatMoney(amount, currency)}</Text>
+                  </View>
+                );
+              })
             )}
           </View>
 
@@ -197,8 +271,10 @@ export default function ExpenseDetailSheet({
             ) : (
               shares.map(([id, amount]) => {
                 const percent = percents[id];
+                const isMine = id === currentUserId;
                 return (
-                  <View key={id} style={styles.row}>
+                  <View key={id} style={[styles.row, isMine && styles.myRow]}>
+                    {isMine && <View style={styles.myAccent} pointerEvents="none" />}
                     <Avatar
                       name={members.find((m) => m.id === id)?.fullname ?? '?'}
                       size={32}
@@ -231,16 +307,20 @@ export default function ExpenseDetailSheet({
           {!!expense.history?.length && (
             <Pressable
               style={styles.logLink}
-              onPress={() =>
+              onPress={() => {
+                const target = expense;
+                setViewing(null);
+                onClose();
+                if (nested) sheetHost?.closeRoot();
                 router.push({
                   pathname: '/edit-log',
                   params: {
-                    title: expense.title,
-                    subtitle: formatMoney(expense.amount, currency),
-                    history: JSON.stringify(expense.history),
+                    title: target.title,
+                    subtitle: formatMoney(target.amount, currency),
+                    history: JSON.stringify(target.history),
                   },
-                } as any)
-              }
+                } as any);
+              }}
               accessibilityRole="link"
               accessibilityLabel="Open the edit log"
             >
@@ -259,8 +339,7 @@ export default function ExpenseDetailSheet({
                   style={[styles.editButton, styles.actionButton]}
                   onPress={() => {
                     const target = expense;
-                    onClose();
-                    onEdit(target);
+                    afterClose(() => onEdit(target));
                   }}
                   accessibilityRole="button"
                   accessibilityLabel="Edit this expense"
@@ -275,8 +354,7 @@ export default function ExpenseDetailSheet({
                   style={[styles.deleteButton, styles.actionButton]}
                   onPress={() => {
                     const target = expense;
-                    onClose();
-                    onDelete(target.id, target.title);
+                    afterClose(() => onDelete(target.id, target.title));
                   }}
                   accessibilityRole="button"
                   accessibilityLabel="Delete this expense"
@@ -288,26 +366,27 @@ export default function ExpenseDetailSheet({
             </View>
           )}
 
+          {!!tripLink && (
+            <Pressable
+              style={styles.tripLinkButton}
+              onPress={() => {
+                const go = tripLink.onPress;
+                setViewing(null);
+                onClose();
+                if (nested) sheetHost?.closeRoot();
+                go();
+              }}
+              accessibilityRole="link"
+            >
+              <Text style={styles.tripLinkText}>{tripLink.label}</Text>
+            </Pressable>
+          )}
+
           <Text style={styles.footNote}>
             Added by {nameOf(expense.createdBy)} · {formatDay(expense.createdAt.slice(0, 10))}
           </Text>
         </ScrollView>
       )}
-
-      <Modal
-        visible={!!viewing}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setViewing(null)}
-        statusBarTranslucent
-      >
-        <Pressable style={styles.viewer} onPress={() => setViewing(null)}>
-          {!!viewing && (
-            <Image source={{ uri: viewing }} style={styles.viewerImage} contentFit="contain" />
-          )}
-          <Text style={styles.viewerClose}>Close</Text>
-        </Pressable>
-      </Modal>
     </BottomSheet>
   );
 }
@@ -354,23 +433,9 @@ const styles = themedStyles(() => ({
     gap: Spacing.one,
     marginTop: 1,
   },
-  viewer: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.92)',
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  viewerImage: {
-    width: '100%',
-    height: '85%',
-  },
-  viewerClose: {
-    position: 'absolute',
-    top: 56,
-    right: 24,
-    fontFamily: 'PlusJakartaSans-Medium',
-    fontSize: 15,
-    color: '#FFFFFF',
+  receiptScroll: {
+    flexGrow: 0,
+    flexShrink: 0,
   },
   receiptStrip: {
     flexDirection: 'row',
@@ -379,11 +444,28 @@ const styles = themedStyles(() => ({
   receiptSingle: {
     width: 320,
   },
+  receiptWrap: {
+    position: 'relative',
+  },
   receipt: {
     width: 220,
     height: 180,
     borderRadius: 15,
     backgroundColor: BrandColors.inputField,
+  },
+  queuedPill: {
+    position: 'absolute',
+    left: Spacing.two,
+    bottom: Spacing.two,
+    backgroundColor: 'rgba(0,0,0,0.74)',
+    borderRadius: 8,
+    paddingHorizontal: Spacing.two,
+    paddingVertical: 3,
+  },
+  queuedPillText: {
+    fontFamily: 'PlusJakartaSans-SemiBold',
+    fontSize: 11,
+    color: '#FFFFFF',
   },
   section: {
     gap: Spacing.two,
@@ -396,6 +478,8 @@ const styles = themedStyles(() => ({
     color: BrandColors.secondary,
   },
   row: {
+    position: 'relative',
+    overflow: 'hidden',
     flexDirection: 'row',
     alignItems: 'center',
     gap: Spacing.two,
@@ -405,6 +489,18 @@ const styles = themedStyles(() => ({
     borderRadius: 12,
     paddingVertical: Spacing.two,
     paddingHorizontal: Spacing.two,
+  },
+  myRow: {
+    backgroundColor: isDarkTheme() ? 'rgba(254, 187, 27, 0.07)' : 'rgba(254, 187, 27, 0.10)',
+    paddingLeft: Spacing.two + 4,
+  },
+  myAccent: {
+    position: 'absolute',
+    left: 0,
+    top: 0,
+    bottom: 0,
+    width: 3.5,
+    backgroundColor: BrandColors.base50,
   },
   rowInfo: {
     flex: 1,
@@ -486,6 +582,18 @@ const styles = themedStyles(() => ({
     fontFamily: 'PlusJakartaSans-Bold',
     fontSize: 14,
     color: BrandColors.error,
+  },
+  tripLinkButton: {
+    alignItems: 'center',
+    borderWidth: 1,
+    borderColor: BrandColors.border,
+    borderRadius: 15,
+    paddingVertical: Spacing.three,
+  },
+  tripLinkText: {
+    fontFamily: 'PlusJakartaSans-Bold',
+    fontSize: 14,
+    color: BrandColors.primary,
   },
   footNote: {
     fontFamily: 'PlusJakartaSans-Regular',

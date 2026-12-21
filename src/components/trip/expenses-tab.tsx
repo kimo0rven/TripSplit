@@ -4,7 +4,7 @@ import ExpenseCards from '@/components/trip/expense-cards';
 import { BrandColors, Spacing } from '@/constants/theme';
 import { Expense } from '@/types/expenses';
 import { TripMember } from '@/types/trips';
-import { Receipt } from 'lucide-react-native';
+import { ChevronRight, Receipt, ShoppingBag } from 'lucide-react-native';
 import { Pressable, Text, View } from 'react-native';
 import { themedStyles } from '@/constants/themed-styles';
 
@@ -20,6 +20,10 @@ interface ExpensesTabProps {
   onAdd?: () => void;
   /** Opens the page listing every expense of the trip. */
   onViewAll: () => void;
+  /** Opens the "Items you paid" page filtered to this trip. */
+  onViewPaidItems?: () => void;
+  /** Number of paid items (direct + settled) for the current user in this trip. */
+  paidItemsCount?: number;
   /** Opens the sheet holding one expense's full detail. */
   onOpenExpense: (expense: Expense) => void;
   /** Saves a reaction someone tapped on an expense card. */
@@ -33,6 +37,8 @@ export default function ExpensesTab({
   currentUserId,
   onAdd,
   onViewAll,
+  onViewPaidItems,
+  paidItemsCount,
   onOpenExpense,
   onReact,
 }: ExpensesTabProps) {
@@ -67,6 +73,24 @@ export default function ExpensesTab({
         />
       ) : (
         <>
+          {!!onViewPaidItems && (
+            <Pressable
+              style={({ pressed }) => [styles.paidShortcut, pressed && styles.pressed]}
+              onPress={onViewPaidItems}
+              accessibilityRole="link"
+            >
+              <View style={styles.paidIcon}>
+                <ShoppingBag size={15} color={BrandColors.info} />
+              </View>
+              <Text style={styles.paidText} numberOfLines={1}>
+                {paidItemsCount && paidItemsCount > 0
+                  ? `View all paid items (${paidItemsCount})`
+                  : 'View items you paid'}
+              </Text>
+              <ChevronRight size={16} color={BrandColors.secondary} />
+            </Pressable>
+          )}
+
           <ExpenseCards
             expenses={recent}
             members={members}
@@ -96,4 +120,30 @@ const styles = themedStyles(() => ({
     fontSize: 13,
     color: BrandColors.info,
   },
+  paidShortcut: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.two,
+    backgroundColor: BrandColors.surfaceAlt,
+    borderWidth: 1,
+    borderColor: BrandColors.border,
+    borderRadius: 14,
+    paddingHorizontal: Spacing.three,
+    paddingVertical: Spacing.two,
+  },
+  paidIcon: {
+    width: 30,
+    height: 30,
+    borderRadius: 9,
+    backgroundColor: BrandColors.infoBg,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  paidText: {
+    flex: 1,
+    fontFamily: 'PlusJakartaSans-Bold',
+    fontSize: 13,
+    color: BrandColors.primary,
+  },
+  pressed: { opacity: 0.78 },
 }));

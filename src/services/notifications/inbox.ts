@@ -181,10 +181,14 @@ export async function notify(
       return 'inbox';
     }
     if (wantsPush && hasServer()) {
-      const { status } = await callServer<{ status: NotifyResult }>('/push', {
-        to: toUserId,
-        noticeId: notice.id,
-      }).catch(() => ({ status: 'inbox' as NotifyResult }));
+      const { status } = await callServer<{ status: NotifyResult }>(
+        '/push',
+        {
+          to: toUserId,
+          noticeId: notice.id,
+        },
+        8_000,
+      ).catch(() => ({ status: 'inbox' as NotifyResult }));
       return status;
     }
     return 'inbox';
@@ -262,11 +266,11 @@ export async function notifyMany(
 
 /** The trip's name and currency, for writing a notice about it. */
 export async function tripLabel(tripId: string): Promise<{ name: string; currency: string }> {
-  const [name, currency] = await Promise.all([
-    readPath('trips/' + tripId + '/name'),
-    readPath('trips/' + tripId + '/currency'),
-  ]);
-  return { name: (name as string) || 'a trip', currency: (currency as string) || 'PHP' };
+  const trip = (await readPath('trips/' + tripId, { backgroundRefresh: false })) as {
+    name?: string;
+    currency?: string;
+  } | null;
+  return { name: trip?.name || 'a trip', currency: trip?.currency || 'PHP' };
 }
 
 export const myName = (): string => auth.currentUser?.displayName || 'Someone';
@@ -286,11 +290,20 @@ export async function fetchNotices(uid: string): Promise<Notice[]> {
 }
 
 export async function markAllRead(uid: string, notices: Notice[]): Promise<void> {
+  const unread = notices.filter((n) => !n.read);
+  if (unread.length === 0) return;
+
   const updates: Record<string, unknown> = {};
-  notices
-    .filter((n) => !n.read)
-    .forEach((n) => (updates['notifications/' + uid + '/' + n.id + '/read'] = true));
-  if (Object.keys(updates).length) await writeUpdates(updates);
+  unread.forEach((n) => (updates['notifications/' + uid + '/' + n.id + '/read'] = true));
+  try {
+    await writeUpdates(updates);
+  } catch {
+    // A single notice dismissed on another device fails validation for the whole batch;
+    // fall back to marking the surviving notices individually.
+    await Promise.allSettled(
+      unread.map((n) => writeUpdates({ ['notifications/' + uid + '/' + n.id + '/read']: true })),
+    );
+  }
 }
 
 export async function markRead(uid: string, id: string): Promise<void> {

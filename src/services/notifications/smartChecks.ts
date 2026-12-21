@@ -57,13 +57,14 @@ export async function runSmartChecks(uid: string): Promise<void> {
 
       if (delivery.mutedTrips[trip.id]) continue;
 
-      const budget = parseAmount(budgetData?.amount) / 100;
+      const budgetCents = parseAmount(budgetData?.amount);
+      const budget = budgetCents / 100;
       if (budget > 0) {
         const spent = expenses.reduce((sum, e) => sum + e.amount, 0);
         const ratio = spent / budget;
         if (ratio >= 1) {
           await raise(
-            'budget100-' + trip.id + '-' + budget,
+            'budget100-' + trip.id + '-' + budgetCents,
             'budget',
             'Over budget',
             trip.name + ' has passed its ' + money(budget) + ' budget (' + money(spent) + ' spent).',
@@ -71,7 +72,7 @@ export async function runSmartChecks(uid: string): Promise<void> {
           );
         } else if (ratio >= 0.8) {
           await raise(
-            'budget80-' + trip.id + '-' + budget,
+            'budget80-' + trip.id + '-' + budgetCents,
             'budget',
             'Close to the budget',
             trip.name + ' has used ' + Math.round(ratio * 100) + '% of its ' + money(budget) + ' budget.',

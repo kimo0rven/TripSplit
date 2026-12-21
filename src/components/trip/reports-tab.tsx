@@ -5,6 +5,7 @@ import { Expense, Settlement } from '@/types/expenses';
 import { TripMember } from '@/types/trips';
 import { categoryLabel, computeBalances } from '@/utils/balance';
 import ExportButtons from '@/components/trip/export-buttons';
+import MemberBreakdownSheet from '@/components/trip/member-breakdown-sheet';
 import TripReviewCard from '@/components/trip/trip-review-card';
 import BalanceBars from '@/components/charts/balance-bars';
 import BudgetChart from '@/components/charts/budget-chart';
@@ -23,6 +24,7 @@ import {
   topCategories,
 } from '@/utils/charts';
 import { formatMoney, todayKey } from '@/utils/money';
+import { ChevronRight, Sparkles } from 'lucide-react-native';
 import { useMemo, useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import { themedStyles } from '@/constants/themed-styles';
@@ -41,6 +43,11 @@ interface ReportsTabProps {
   /** The trip's budget, 0 when none was set. */
   budget?: number;
   currentUserId?: string;
+  /** Opens the trip recap page where the 9:16 Story image can also be exported. */
+  onOpenRecap?: () => void;
+  /** Optional handlers forwarded to stacked expense sheets opened from member breakdowns. */
+  onEditExpense?: (expense: Expense) => void;
+  onDeleteExpense?: (id: string, title: string) => void;
 }
 
 type Range = 'trip' | 'today' | 'week';
@@ -71,6 +78,9 @@ export default function ReportsTab({
   endDate,
   budget = 0,
   currentUserId = '',
+  onOpenRecap,
+  onEditExpense,
+  onDeleteExpense,
 }: ReportsTabProps) {
   const today = todayKey();
   // The whole trip's charts: one shared set of days and category colours.
@@ -99,6 +109,12 @@ export default function ReportsTab({
   }, [members, expenses, settlements]);
 
   const [range, setRange] = useState<Range>('trip');
+  const [breakdownMemberId, setBreakdownMemberId] = useState<string | null>(null);
+  const breakdownMember = useMemo(
+    () => (breakdownMemberId ? (members.find((m) => m.id === breakdownMemberId) ?? null) : null),
+    [breakdownMemberId, members],
+  );
+  const activeRangeLabel = RANGES.find((entry) => entry.value === range)?.label;
 
   const filtered = useMemo(() => {
     if (range === 'trip') return expenses;
@@ -211,6 +227,10 @@ export default function ReportsTab({
       </View>
 
       <SectionTitle>Who has paid what</SectionTitle>
+      <HelperText>
+        Money each person paid upfront at checkout vs. their actual share of the trip. Tap anyone
+        for their full expense breakdown.
+      </HelperText>
 
       {rankedMembers.sharedBills > 0 && (
         <HelperText>
@@ -221,26 +241,34 @@ export default function ReportsTab({
 
       <View style={styles.list}>
         {rankedMembers.rows.map((entry) => (
-          <View key={entry.member.id} style={styles.memberRow}>
-            <Avatar name={entry.member.fullname} size={30} photoURL={entry.member.photoURL} />
+          <Pressable
+            key={entry.member.id}
+            style={({ pressed }) => [styles.memberRow, pressed && styles.pressed]}
+            onPress={() => setBreakdownMemberId(entry.member.id)}
+            accessibilityRole="button"
+            accessibilityLabel={`View ${entry.member.fullname} expense breakdown`}
+          >
+            <Avatar name={entry.member.fullname} size={32} photoURL={entry.member.photoURL} />
             <View style={styles.memberBar}>
               <Text style={styles.categoryName} numberOfLines={1}>
                 {entry.member.fullname}
+                {entry.member.id === currentUserId ? ' (you)' : ''}
               </Text>
               <ProgressBar
                 ratio={maxPaid > 0 ? entry.amount / maxPaid : 0}
                 height={6}
                 color={BrandColors.base50}
               />
+              <Text style={styles.paidMeta}>
+                {entry.percent}% of total · {entry.count} {entry.count === 1 ? 'bill' : 'bills'}
+              </Text>
             </View>
             <View style={styles.paidRight}>
-              <Text style={styles.categoryAmount}>{formatMoney(entry.amount, currency)}</Text>
-              <Text style={styles.paidMeta}>
-                {entry.percent}% · {entry.count} {entry.count === 1 ? 'bill' : 'bills'}
-              </Text>
+              <Text style={styles.categoryAmount}>Paid {formatMoney(entry.amount, currency)}</Text>
               <Text style={styles.paidMeta}>Share {formatMoney(entry.owed, currency)}</Text>
             </View>
-          </View>
+            <ChevronRight size={15} color={BrandColors.secondary} />
+          </Pressable>
         ))}
       </View>
 
@@ -274,7 +302,36 @@ export default function ReportsTab({
         Reports use the trip's own currency ({currency}) and count every recorded payment.
       </HelperText>
       <SectionTitle>Export</SectionTitle>
+      {!!onOpenRecap && (
+        <Pressable
+          style={({ pressed }) => [styles.storyCard, pressed && styles.pressed]}
+          onPress={onOpenRecap}
+          accessibilityRole="button"
+        >
+          <View style={styles.storyIcon}>
+            <Sparkles size={16} color={BrandColors.base50} />
+          </View>
+          <View style={styles.storyInfo}>
+            <Text style={styles.storyTitle}>Trip recap card</Text>
+            <Text style={styles.storyHint}>View your recap and save a shareable image</Text>
+          </View>
+          <ChevronRight size={16} color={BrandColors.onBrand} />
+        </Pressable>
+      )}
       <ExportButtons data={{ tripName, currency, members, expenses, settlements }} />
+
+      <MemberBreakdownSheet
+        member={breakdownMember}
+        onClose={() => setBreakdownMemberId(null)}
+        members={members}
+        expenses={filtered}
+        settlements={settlements}
+        currency={currency}
+        currentUserId={currentUserId}
+        rangeLabel={range === 'trip' ? undefined : activeRangeLabel}
+        onEditExpense={onEditExpense}
+        onDeleteExpense={onDeleteExpense}
+      />
     </View>
   );
 }
@@ -308,6 +365,35 @@ const styles = themedStyles(() => ({
     color: BrandColors.onBrand,
     fontFamily: 'PlusJakartaSans-Bold',
   },
+  storyCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.three,
+    backgroundColor: BrandColors.base50,
+    borderRadius: 14,
+    padding: Spacing.three,
+  },
+  storyIcon: {
+    width: 34,
+    height: 34,
+    borderRadius: 10,
+    backgroundColor: BrandColors.onBrand,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  storyInfo: { flex: 1, gap: 1 },
+  storyTitle: {
+    fontFamily: 'PlusJakartaSans-ExtraBold',
+    fontSize: 14,
+    color: BrandColors.onBrand,
+  },
+  storyHint: {
+    fontFamily: 'PlusJakartaSans-Medium',
+    fontSize: 11,
+    color: BrandColors.onBrand,
+    opacity: 0.85,
+  },
+  pressed: { opacity: 0.8 },
   editButton: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -388,6 +474,12 @@ const styles = themedStyles(() => ({
     flexDirection: 'row',
     alignItems: 'center',
     gap: Spacing.two,
+    backgroundColor: BrandColors.surfaceAlt,
+    borderWidth: 1,
+    borderColor: BrandColors.border,
+    borderRadius: 14,
+    paddingHorizontal: Spacing.three,
+    paddingVertical: Spacing.two + 2,
   },
   paidRight: { alignItems: 'flex-end', gap: 1 },
   paidMeta: { fontFamily: 'PlusJakartaSans-Regular', fontSize: 10, color: BrandColors.secondary },

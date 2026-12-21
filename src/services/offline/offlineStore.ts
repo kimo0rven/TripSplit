@@ -30,7 +30,7 @@ const MAX_CACHE_ENTRIES = 150;
 const READ_TIMEOUT_MS = 4000;
 
 /** Writes are never waited on for long; a slow one is queued instead. */
-const WRITE_TIMEOUT_MS = 8000;
+const WRITE_TIMEOUT_MS = 5000;
 
 type Tree = unknown;
 
@@ -150,6 +150,37 @@ export const isPermissionDenied = (error: unknown): boolean => {
   );
 };
 
+/** True when the Firebase SDK rejected the write client-side (bad path or undefined value). */
+const isInvalidWriteError = (error: unknown): boolean => {
+  const message = String((error as { message?: unknown })?.message ?? '');
+  return /contains undefined|Invalid key|paths must be non-empty|must not contain|ancestor of another path/i.test(
+    message,
+  );
+};
+
+/** Recursively strips `undefined` properties so Firebase RTDB never rejects a payload. */
+const stripUndefined = (value: unknown): unknown => {
+  if (Array.isArray(value)) {
+    return value.map((item) => (item === undefined ? null : stripUndefined(item)));
+  }
+  if (value !== null && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+      if (entry !== undefined) out[key] = stripUndefined(entry);
+    }
+    return out;
+  }
+  return value;
+};
+
+const sanitizeUpdates = (updates: Record<string, unknown>): Record<string, unknown> => {
+  const clean: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(updates)) {
+    if (value !== undefined) clean[key] = stripUndefined(value);
+  }
+  return clean;
+};
+
 /**
  * Turns a failed save into words a person can act on.
  *
@@ -264,8 +295,9 @@ const applyUpdatesToTree = (
         .filter(Boolean);
       const inside = readDeep(value, rest);
 
-      // `null` here means "the branch this read lives in was deleted".
-      result = inside === undefined ? result : inside;
+      // Replacing or deleting an ancestor in RTDB replaces the entire subtree,
+      // so any descendant absent from the new value is now `null`.
+      result = inside === undefined ? null : inside;
     }
   });
 
@@ -316,6 +348,9 @@ const memo = new Map<string, Tree>();
 
 /** Paths being re-read in the background, so one path is fetched only once. */
 const refreshing = new Set<string>();
+/** Incremented on writes and sign-out clears so stale in-flight reads are discarded. */
+let writeEpoch = 0;
+let clearEpoch = 0;
 
 // Screens listen here to hear that a path changed underneath them, so the
 // background re-read below reaches the display instead of being thrown away.
@@ -368,11 +403,15 @@ const queueDataRefresh = (path: string): void => {
  * otherwise be held until the network answered - exactly the wait this removes.
  */
 const refreshInBackground = (path: string): void => {
-  if (!connected || refreshing.has(path)) return;
+  if (!connected || refreshing.has(path) || activeWatchers.has(path)) return;
   refreshing.add(path);
+  const startWriteEpoch = writeEpoch;
+  const startClearEpoch = clearEpoch;
 
-  get(ref(db, path))
+  withTimeout(get(ref(db, path)), 8000)
     .then((snapshot) => {
+      // Discard if a write or sign-out happened while this fetch was in flight.
+      if (writeEpoch !== startWriteEpoch || clearEpoch !== startClearEpoch) return;
       const value = snapshot.exists() ? snapshot.val() : null;
 
       // Only a real difference is worth telling the screens about. Without this
@@ -392,6 +431,70 @@ const refreshInBackground = (path: string): void => {
     .finally(() => {
       refreshing.delete(path);
     });
+};
+
+const activeWatchers = new Map<string, { count: number; unsub: () => void }>();
+
+/**
+ * Announces that cached data at `path` changed so subscribed screens refresh.
+ * Used by background workers (such as the offline photo queue) after patching
+ * a record outside an active form.
+ */
+export const notifyPathChanged = (path: string): void => {
+  const clean = path.replace(/^\/+/, '');
+  if (clean) queueDataRefresh(clean);
+};
+
+/**
+ * Keeps a path live via Firebase's realtime listener so changes made on
+ * another device (e.g. Web <-> Mobile) appear immediately without leaving
+ * and re-entering the screen. Reference-counted so multiple callers share one
+ * underlying Firebase subscription.
+ */
+export const watchPath = (path: string): (() => void) => {
+  const clean = path.replace(/^\/+/, '');
+  if (!clean) return () => undefined;
+
+  const existing = activeWatchers.get(clean);
+  if (existing) {
+    existing.count += 1;
+  } else {
+    const startClearEpoch = clearEpoch;
+    let unsub: () => void = () => undefined;
+    try {
+      unsub = onValue(
+        ref(db, clean),
+        (snapshot) => {
+          if (clearEpoch !== startClearEpoch) return;
+          const value = snapshot.exists() ? snapshot.val() : null;
+          const before = JSON.stringify(memo.get(clean) ?? null);
+          if (JSON.stringify(value ?? null) === before) return;
+          void cacheSet(clean, value).then(() => queueDataRefresh(clean));
+        },
+        () => undefined,
+      );
+    } catch {
+      return () => undefined;
+    }
+    activeWatchers.set(clean, { count: 1, unsub });
+  }
+
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const entry = activeWatchers.get(clean);
+    if (!entry) return;
+    entry.count -= 1;
+    if (entry.count <= 0) {
+      activeWatchers.delete(clean);
+      try {
+        entry.unsub();
+      } catch {
+        // Ignore teardown errors.
+      }
+    }
+  };
 };
 
 const readIndex = async (): Promise<CacheIndexEntry[]> => {
@@ -417,6 +520,7 @@ export const cacheSet = async (path: string, value: Tree): Promise<void> => {
       // Oldest entries fall off the end once the list is full.
       const kept = index.slice(0, MAX_CACHE_ENTRIES);
       const dropped = index.slice(MAX_CACHE_ENTRIES);
+      dropped.forEach((item) => memo.delete(item.path));
       await Promise.all(
         dropped.map((item) => AsyncStorage.removeItem(cacheKey(item.path)).catch(() => undefined)),
       );
@@ -487,15 +591,28 @@ const savePendingWrites = async (entries: PendingWrite[]): Promise<void> => {
   notifySync();
 };
 
-export const queueWrite = async (updates: Record<string, unknown>): Promise<void> => {
+export const queueWrite = async (updates: Record<string, unknown>): Promise<string> => {
+  const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const clean = sanitizeUpdates(updates);
   await withQueueLock(async () => {
     const pending = await loadPendingWrites();
     pending.push({
-      id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      id,
       createdAt: new Date().toISOString(),
-      updates,
+      updates: clean,
     });
     await savePendingWrites(pending);
+  });
+  return id;
+};
+
+const removePendingEntry = async (id: string): Promise<void> => {
+  await withQueueLock(async () => {
+    const pending = await loadPendingWrites();
+    const next = pending.filter((entry) => entry.id !== id);
+    if (next.length !== pending.length) {
+      await savePendingWrites(next);
+    }
   });
 };
 
@@ -520,59 +637,76 @@ export const afterFlush = (listener: () => void): (() => void) => {
 export const isWritePending = async (path: string): Promise<boolean> =>
   (await loadPendingWrites()).some((entry) => path in entry.updates);
 
+let flushing = false;
+
 export const flushPendingWrites = async (): Promise<number> => {
-  // Nothing may be sent before sign-in: the rules refuse every unauthenticated
-  // write, so the queue would be refused wholesale every few seconds.
-  if (!authReady) return 0;
+  // Nothing may be sent before sign-in or while offline: attempting `update()`
+  // while offline stalls for WRITE_TIMEOUT_MS and piles up lock contention.
+  if (!authReady || !connected || flushing) return 0;
+  flushing = true;
 
-  // Two callers (coming back online and the retry timer) must not send the
-  // same queued change twice.
-  const sentCount = await withQueueLock(async () => {
-    const pending = await loadPendingWrites();
-    if (pending.length === 0) return 0;
+  try {
+    // Two callers (coming back online and the retry timer) must not send the
+    // same queued change twice.
+    const sentCount = await withQueueLock(async () => {
+      if (!authReady || !connected) return 0;
+      const pending = await loadPendingWrites();
+      if (pending.length === 0) return 0;
 
-    let sent = 0;
-    const remaining: PendingWrite[] = [];
+      let sent = 0;
+      const remaining: PendingWrite[] = [];
 
-    for (let i = 0; i < pending.length; i += 1) {
-      const entry = pending[i];
-      if (remaining.length === 0) {
-        try {
-          await withTimeout(update(ref(db), entry.updates), WRITE_TIMEOUT_MS);
-          sent += 1;
-          continue;
-        } catch (error) {
-          // A refused change is not a slow network: retrying it forever would
-          // block every later change behind it, so after a few tries it is set
-          // aside and reported instead. Anything the user can simply redo.
-          if (isPermissionDenied(error)) {
-            const failures = (entry.permissionFailures ?? 0) + 1;
+      for (let i = 0; i < pending.length; i += 1) {
+        const entry = pending[i];
+        if (remaining.length === 0) {
+          if (!connected) {
+            remaining.push(entry);
+            continue;
+          }
+          try {
+            const clean = sanitizeUpdates(entry.updates);
+            await withTimeout(update(ref(db), clean), WRITE_TIMEOUT_MS);
+            sent += 1;
+            continue;
+          } catch (error) {
+            if (isInvalidWriteError(error)) {
+              console.warn('Dropped malformed queued write so later changes can sync:', error);
+              continue;
+            }
+            // A refused change is not a slow network: retrying it forever would
+            // block every later change behind it, so after a few tries it is set
+            // aside and reported instead. Anything the user can simply redo.
+            if (isPermissionDenied(error)) {
+              const failures = (entry.permissionFailures ?? 0) + 1;
 
-            if (failures >= PERMISSION_DENIED_LIMIT) {
-              console.warn(
-                'The server refused a saved change on every attempt, so it was dropped. It can be entered again:',
-                error,
-              );
-              rejectedWrites += 1;
-              notifySync();
+              if (failures >= PERMISSION_DENIED_LIMIT) {
+                console.warn(
+                  'The server refused a saved change on every attempt, so it was dropped. It can be entered again:',
+                  error,
+                );
+                rejectedWrites += 1;
+                notifySync();
+                continue;
+              }
+
+              remaining.push({ ...entry, permissionFailures: failures });
               continue;
             }
 
-            remaining.push({ ...entry, permissionFailures: failures });
-            continue;
+            console.warn('A change made offline could not be sent yet:', error);
           }
-
-          console.warn('A change made offline could not be sent yet:', error);
         }
+        remaining.push(entry);
       }
-      remaining.push(entry);
-    }
 
-    await savePendingWrites(remaining);
-    return sent;
-  });
-  if (sentCount > 0) afterFlushListeners.forEach((listener) => listener());
-  return sentCount;
+      await savePendingWrites(remaining);
+      return sent;
+    });
+    if (sentCount > 0) afterFlushListeners.forEach((listener) => listener());
+    return sentCount;
+  } finally {
+    flushing = false;
+  }
 };
 
 export const pendingCount = async (): Promise<number> => (await loadPendingWrites()).length;
@@ -699,10 +833,17 @@ export const forceSync = async (): Promise<SyncResult> => {
  */
 export const readPath = async (
   path: string,
-  options?: { timeoutMs?: number; allowCache?: boolean; preferCache?: boolean },
+  options?: {
+    timeoutMs?: number;
+    allowCache?: boolean;
+    preferCache?: boolean;
+    backgroundRefresh?: boolean;
+  },
 ): Promise<Tree> => {
   const allowCache = options?.allowCache !== false;
   const preferCache = options?.preferCache !== false;
+  const shouldBackgroundRefresh = options?.backgroundRefresh !== false;
+  const startClearEpoch = clearEpoch;
 
   // Offline: skip the network entirely rather than wait for a call that cannot
   // succeed. This is what makes the app feel instant with no connection.
@@ -718,7 +859,7 @@ export const readPath = async (
   if (preferCache) {
     const { hit, value } = await cacheGet(path);
     if (hit) {
-      refreshInBackground(path);
+      if (shouldBackgroundRefresh) refreshInBackground(path);
       return withPendingOverlay(path, value);
     }
   }
@@ -726,7 +867,7 @@ export const readPath = async (
   try {
     const snapshot = await withTimeout(get(ref(db, path)), options?.timeoutMs ?? READ_TIMEOUT_MS);
     const value = snapshot.exists() ? snapshot.val() : null;
-    await cacheSet(path, value);
+    if (clearEpoch === startClearEpoch) await cacheSet(path, value);
     return withPendingOverlay(path, value);
   } catch (error) {
     const { hit, value } = await cacheGet(path);
@@ -738,11 +879,12 @@ export const readPath = async (
     }
 
     // No saved copy at all: on a cold start Firebase may still be connecting,
-    // so a short timeout must not be reported as "there is nothing here".
+    // so a short timeout must not be reported as "there is nothing here",
+    // while still bounding the retry so a caller can never hang forever.
     try {
-      const snapshot = await get(ref(db, path));
+      const snapshot = await withTimeout(get(ref(db, path)), 6000);
       const fresh = snapshot.exists() ? snapshot.val() : null;
-      await cacheSet(path, fresh);
+      if (clearEpoch === startClearEpoch) await cacheSet(path, fresh);
       return withPendingOverlay(path, fresh);
     } catch (retryError) {
       console.warn('Reading from the network failed and nothing is saved:', retryError);
@@ -768,17 +910,22 @@ const withPendingOverlay = async (path: string, tree: Tree): Promise<Tree> => {
 export const writeUpdates = async (
   updates: Record<string, unknown>,
 ): Promise<{ queued: boolean }> => {
+  const clean = sanitizeUpdates(updates);
+  if (Object.keys(clean).length === 0) return { queued: false };
+
+  writeEpoch += 1;
   let queued = true;
+  let pendingPromise: Promise<void> | null = null;
 
   if (connected) {
     try {
-      await withTimeout(update(ref(db), updates), WRITE_TIMEOUT_MS);
+      pendingPromise = update(ref(db), clean);
+      await withTimeout(pendingPromise, WRITE_TIMEOUT_MS);
       queued = false;
     } catch (error) {
-      // "Not allowed" is final: queueing it would retry a refused change for
-      // ever and show the user a success that never happened. Passing it back
-      // lets the screen say what is really wrong.
-      if (isPermissionDenied(error)) {
+      // "Not allowed" or malformed payload is final: queueing it would retry a
+      // refused change for ever and block everything behind it.
+      if (isPermissionDenied(error) || isInvalidWriteError(error)) {
         throw error;
       }
 
@@ -787,29 +934,56 @@ export const writeUpdates = async (
   }
 
   if (queued) {
-    await queueWrite(updates);
+    const entryId = await queueWrite(clean);
+    // If a slow Firebase write resolves after our timeout, remove its queued
+    // duplicate so non-idempotent writes aren't replayed and rejected.
+    if (pendingPromise) {
+      pendingPromise.then(
+        () => {
+          void removePendingEntry(entryId);
+        },
+        () => undefined,
+      );
+    }
   }
 
   // Keep the saved copy in step so the screen shows the change either way.
-  await patchCache(updates);
+  await patchCache(clean);
 
   return { queued };
 };
 
-/** Rewrites every saved tree that the change touches. */
+/** True when a write key overlaps a cached path (same, child, or parent). */
+const pathsOverlap = (cachedPath: string, updateKey: string): boolean =>
+  updateKey === cachedPath ||
+  updateKey.startsWith(`${cachedPath}/`) ||
+  cachedPath.startsWith(`${updateKey}/`);
+
+/** Rewrites only the saved trees that the change actually touches. */
 const patchCache = async (updates: Record<string, unknown>): Promise<void> => {
+  const updateKeys = Object.keys(updates);
+  if (updateKeys.length === 0) return;
+
+  // Patch any matching entries already in memory (even if cacheSet hasn't
+  // finished updating the index yet).
+  for (const [path, value] of memo.entries()) {
+    if (!updateKeys.some((key) => pathsOverlap(path, key))) continue;
+    const next = applyUpdatesToTree(path, value, updates);
+    if (next !== value) memo.set(path, next);
+  }
+
   const index = await readIndex();
+  const affected = index.filter((item) =>
+    updateKeys.some((key) => pathsOverlap(item.path, key)),
+  );
+  if (affected.length === 0) return;
 
   await Promise.all(
-    index.map(async (item) => {
+    affected.map(async (item) => {
       const { hit, value } = await cacheGet(item.path);
       if (!hit) return;
 
       const next = applyUpdatesToTree(item.path, value, updates);
-      if (next === value) return;
-
-      // The in-memory copy has to move too, or the next screen visit would show
-      // the old value again until the network caught up.
       memo.set(item.path, next);
 
       const entry: CacheEntry = { savedAt: item.savedAt, value: next };
@@ -884,17 +1058,56 @@ export const clearCache = async (): Promise<{ cleared: number; keptWrites: numbe
   }
 };
 
+const clearOfflineListeners = new Set<() => void | Promise<void>>();
+
+/** Registers cleanup to run when signing out via `clearOfflineData()`. */
+export const onClearOfflineData = (fn: () => void | Promise<void>): (() => void) => {
+  clearOfflineListeners.add(fn);
+  return () => {
+    clearOfflineListeners.delete(fn);
+  };
+};
+
 /** Wipes everything saved for one user, used when signing out. */
 export const clearOfflineData = async (): Promise<void> => {
+  clearEpoch += 1;
+  writeEpoch += 1;
+  for (const entry of activeWatchers.values()) {
+    try {
+      entry.unsub();
+    } catch {
+      // Ignore teardown errors.
+    }
+  }
+  activeWatchers.clear();
   try {
-    memo.clear();
-    pendingWritesMemo = null;
-    rejectedWrites = 0;
-    const index = await readIndex();
+    await withQueueLock(async () => {
+      await withIndexLock(async () => {
+        memo.clear();
+        pendingWritesMemo = [];
+        rejectedWrites = 0;
+        const index = await readIndex();
+        await Promise.all(
+          index.map((item) => AsyncStorage.removeItem(cacheKey(item.path)).catch(() => undefined)),
+        );
+        await AsyncStorage.multiRemove([
+          CACHE_INDEX_KEY,
+          QUEUE_KEY,
+          'tripsplit.pendingPushes',
+          'tripsplit.noticeKeys',
+          'tripsplit:active-trip-id',
+          'tripsplit:active-trip-cleared',
+        ]);
+      });
+    });
     await Promise.all(
-      index.map((item) => AsyncStorage.removeItem(cacheKey(item.path)).catch(() => undefined)),
+      Array.from(clearOfflineListeners).map((fn) =>
+        Promise.resolve()
+          .then(() => fn())
+          .catch(() => undefined),
+      ),
     );
-    await AsyncStorage.multiRemove([CACHE_INDEX_KEY, QUEUE_KEY]);
+    notifySync();
   } catch (error) {
     console.warn('Could not clear the saved data:', error);
   }

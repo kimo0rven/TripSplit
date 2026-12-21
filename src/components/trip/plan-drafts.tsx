@@ -5,6 +5,7 @@ import TimeField from '@/components/ui/time-field';
 import { BrandColors, Spacing } from '@/constants/theme';
 import { daysOf, isInRange } from '@/utils/dateRange';
 import { pickImage, takePhoto } from '@/utils/imagePicker';
+import { toMinutes } from '@/utils/itinerary';
 import { formatDay, formatTime, parseDayKey } from '@/utils/money';
 import { Image } from 'expo-image';
 import { AlertTriangle, CalendarDays, Plus, Trash2 } from 'lucide-react-native';
@@ -69,6 +70,7 @@ export default function PlanDrafts({ plans, onChange, startDate, endDate }: Plan
   const [notes, setNotes] = useState('');
   const [photoUris, setPhotoUris] = useState<string[]>([]);
   const [photoError, setPhotoError] = useState('');
+  const [timeError, setTimeError] = useState('');
 
   // The day shown as chosen: the picked one, else the trip's first day.
   const chosenDay = day || startDate || '';
@@ -81,6 +83,7 @@ export default function PlanDrafts({ plans, onChange, startDate, endDate }: Plan
     setNotes('');
     setPhotoUris([]);
     setPhotoError('');
+    setTimeError('');
     setComposing(true);
   };
 
@@ -111,6 +114,17 @@ export default function PlanDrafts({ plans, onChange, startDate, endDate }: Plan
 
   const add = () => {
     if (!title.trim() || !chosenDay) return;
+    const start = toMinutes(time);
+    const end = toMinutes(endTime);
+    if (end !== null && start === null) {
+      setTimeError('Add a start time before setting an end time.');
+      return;
+    }
+    if (start !== null && end !== null && end <= start) {
+      setTimeError('The end time needs to be later than the start time.');
+      return;
+    }
+    setTimeError('');
     onChange(
       [
         ...plans,
@@ -211,6 +225,7 @@ export default function PlanDrafts({ plans, onChange, startDate, endDate }: Plan
               <ScrollView
                 horizontal
                 showsHorizontalScrollIndicator={false}
+                style={styles.chipsScroll}
                 contentContainerStyle={styles.chips}
               >
                 {tripDays.map((key, index) => {
@@ -252,12 +267,27 @@ export default function PlanDrafts({ plans, onChange, startDate, endDate }: Plan
             {/* Start and end side by side, as in the plan form inside a trip. */}
             <View style={styles.timeRow}>
               <View style={styles.timeHalf}>
-                <TimeField label="Starts" value={time} onChange={setTime} />
+                <TimeField
+                  label="Starts"
+                  value={time}
+                  onChange={(next) => {
+                    setTime(next);
+                    if (timeError) setTimeError('');
+                  }}
+                />
               </View>
               <View style={styles.timeHalf}>
-                <TimeField label="Ends" value={endTime} onChange={setEndTime} />
+                <TimeField
+                  label="Ends"
+                  value={endTime}
+                  onChange={(next) => {
+                    setEndTime(next);
+                    if (timeError) setTimeError('');
+                  }}
+                />
               </View>
             </View>
+            {!!timeError && <Text style={styles.photoError}>{timeError}</Text>}
           </View>
 
           <TextField
@@ -360,7 +390,8 @@ const styles = themedStyles(() => ({
   },
   group: { gap: Spacing.two },
   label: { fontFamily: 'PlusJakartaSans-Bold', fontSize: 14, color: BrandColors.primary },
-  chips: { gap: Spacing.two, paddingRight: Spacing.two },
+  chipsScroll: { flexGrow: 0, flexShrink: 0 },
+  chips: { alignItems: 'center', gap: Spacing.two, paddingRight: Spacing.two },
   chip: {
     width: 64,
     alignItems: 'center',

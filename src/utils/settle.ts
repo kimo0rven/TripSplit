@@ -61,7 +61,7 @@ export const choiceForAmount = (amount: number, debt: number): AmountChoice => {
 
 /** Whether paying this amount clears the whole debt. */
 export const kindFor = (amount: number, debt: number): 'full' | 'partial' =>
-  debt > 0 && amount >= debt - 0.01 ? 'full' : 'partial';
+  debt > 0 && amount >= debt - 0.005 ? 'full' : 'partial';
 
 /**
  * Why an amount cannot be paid, or '' when it can. Paying more than is owed
@@ -104,7 +104,10 @@ export const pendingBetween = (
       .filter(
         (payment) => payment.status === 'pending' && payment.from === from && payment.to === to,
       )
-      .reduce((sum, payment) => sum + Math.round(Number(payment.amount) * 100), 0),
+      .reduce((sum, payment) => {
+        const value = Number(payment.amount);
+        return Number.isFinite(value) && value > 0 ? sum + Math.round(value * 100) : sum;
+      }, 0),
   ) / 100;
 
 /** How far back a payment of the same amount between the same two people counts as a likely repeat. */
@@ -122,7 +125,8 @@ export const findDuplicatePayment = <T extends PaymentLike>(
   now: number,
   windowMs = DUPLICATE_WINDOW_MS,
 ): T | null => {
-  const cents = Math.round(next.amount * 100);
+  const cents = Math.round((Number.isFinite(next.amount) ? next.amount : 0) * 100);
+  if (cents <= 0) return null;
   const recent = payments
     .filter(
       (payment) =>
@@ -131,11 +135,13 @@ export const findDuplicatePayment = <T extends PaymentLike>(
         payment.status !== 'rejected' &&
         payment.from === next.from &&
         payment.to === next.to &&
+        Number.isFinite(Number(payment.amount)) &&
         Math.abs(Math.round(Number(payment.amount) * 100) - cents) <= 1,
     )
     .filter((payment) => {
       const at = Date.parse(payment.createdAt ?? '');
-      return Number.isFinite(at) && now - at >= 0 && now - at <= windowMs;
+      // Allow up to 5 minutes of clock skew if another device's clock is slightly ahead.
+      return Number.isFinite(at) && now - at >= -5 * 60_000 && now - at <= windowMs;
     })
     .sort((a, b) => (b.createdAt ?? '').localeCompare(a.createdAt ?? ''));
   return recent[0] ?? null;

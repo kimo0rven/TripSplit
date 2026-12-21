@@ -1,5 +1,7 @@
+import ExpenseDetailSheet from '@/components/trip/expense-detail-sheet';
 import Avatar from '@/components/ui/avatar';
 import BottomSheet from '@/components/ui/bottom-sheet';
+import PhotoViewerSheet from '@/components/ui/photo-viewer-sheet';
 import DayDivider from '@/components/ui/day-divider';
 import { CoversList } from '@/components/trip/settle/covers-list';
 import { Card } from '@/components/ui/card';
@@ -10,11 +12,12 @@ import { countsTowardBalance, isDeclined } from '@/utils/balance';
 import { coverageFor } from '@/utils/coverage';
 import { groupByDay } from '@/utils/listGrouping';
 import { dayHeading, formatDay, formatMoney } from '@/utils/money';
-import { Image } from 'expo-image';
+import SmartImage from '@/components/ui/smart-image';
+import { usePendingPhotosForItem } from '@/services/offline/photoQueue';
 import { ArrowRight, History, Pencil } from 'lucide-react-native';
 import { useRouter } from 'expo-router';
-import { useRef, useState } from 'react';
-import { Animated, Easing, Modal, Pressable, ScrollView, Text, View } from 'react-native';
+import { useEffect, useRef, useState } from 'react';
+import { Animated, Easing, Pressable, ScrollView, Text, View } from 'react-native';
 import { themedStyles } from '@/constants/themed-styles';
 
 interface PaymentsListProps {
@@ -23,7 +26,7 @@ interface PaymentsListProps {
   currency: string;
   currentUserId: string;
   onEditSettlement?: (settlement: Settlement) => void;
-  onRespond?: (settlement: Settlement, accept: boolean) => void;
+  onRespond?: (settlement: Settlement, accept: boolean) => void | boolean | Promise<void | boolean>;
   /** Splits the list into day sections; used on the page holding every payment. */
   grouped?: boolean;
   /**
@@ -32,6 +35,9 @@ interface PaymentsListProps {
    */
   expenses?: Expense[];
   allSettlements?: Settlement[];
+  /** Optional handlers forwarded to the stacked ExpenseDetailSheet when inspecting covered expenses. */
+  onEditExpense?: (expense: Expense) => void;
+  onDeleteExpense?: (id: string, title: string) => void;
 }
 
 function DetailRow({ label, value }: { label: string; value: string }) {
@@ -59,13 +65,29 @@ function PendingResponseBox({
   settlement: Settlement;
   currentUserId: string;
   first: (id: string) => string;
-  onRespond?: (settlement: Settlement, accept: boolean) => void;
+  onRespond?: (settlement: Settlement, accept: boolean) => void | boolean | Promise<void | boolean>;
 }) {
   const [opacity] = useState(() => new Animated.Value(1));
   const [height] = useState(() => new Animated.Value(1));
   const [collapsing, setCollapsing] = useState(false);
   const measuredHeight = useRef<number | null>(null);
   const answering = useRef(false);
+  const mounted = useRef(true);
+
+  useEffect(
+    () => () => {
+      mounted.current = false;
+    },
+    [],
+  );
+
+  const rollback = () => {
+    if (!mounted.current) return;
+    answering.current = false;
+    setCollapsing(false);
+    opacity.setValue(1);
+    if (measuredHeight.current !== null) height.setValue(measuredHeight.current);
+  };
 
   const answer = (accept: boolean) => {
     if (answering.current || !onRespond) return;
@@ -93,8 +115,13 @@ function PendingResponseBox({
             }),
           ]
         : []),
-    ]).start(() => {
-      onRespond(settlement, accept);
+    ]).start(async () => {
+      try {
+        const result = await onRespond(settlement, accept);
+        if (result === false) rollback();
+      } catch {
+        rollback();
+      }
     });
   };
 
@@ -142,12 +169,39 @@ export default function PaymentsList({
   grouped = false,
   expenses,
   allSettlements,
+  onEditExpense,
+  onDeleteExpense,
 }: PaymentsListProps) {
   const router = useRouter();
   const [detailId, setDetailId] = useState<string | null>(null);
+  const [detailExpenseId, setDetailExpenseId] = useState<string | null>(null);
   const [viewerUri, setViewerUri] = useState<string | null>(null);
+  const handoffTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(
+    () => () => {
+      if (handoffTimer.current) clearTimeout(handoffTimer.current);
+    },
+    [],
+  );
 
   const detail = settlements.find((item) => item.id === detailId);
+  const detailExpense =
+    detail && detailExpenseId && expenses
+      ? (expenses.find((entry) => entry.id === detailExpenseId) ?? null)
+      : null;
+  const closeDetail = () => {
+    setViewerUri(null);
+    setDetailExpenseId(null);
+    setDetailId(null);
+  };
+  const pendingProofs = usePendingPhotosForItem('settlements', detail?.id);
+  const allProofs = detail
+    ? [
+        ...(detail.proofUrls ?? []).map((uri) => ({ uri, queued: false })),
+        ...pendingProofs.map((uri) => ({ uri, queued: true })),
+      ]
+    : [];
 
   const nameOf = (id: string) =>
     members.find((member) => member.id === id)?.fullname ?? 'Someone who left';
@@ -221,7 +275,53 @@ export default function PaymentsList({
         <View style={styles.list}>{settlements.map(renderPayment)}</View>
       )}
 
-      <BottomSheet visible={!!detail} title="Payment details" onClose={() => setDetailId(null)}>
+      <BottomSheet
+        visible={!!detail}
+        title="Payment details"
+        onClose={closeDetail}
+        overlay={
+          <>
+            <ExpenseDetailSheet
+              nested
+              expense={detailExpense}
+              onClose={() => setDetailExpenseId(null)}
+              members={members}
+              currency={currency}
+              currentUserId={currentUserId}
+              onEdit={
+                onEditExpense
+                  ? (target) => {
+                      closeDetail();
+                      onEditExpense(target);
+                    }
+                  : undefined
+              }
+              onDelete={
+                onDeleteExpense
+                  ? (id, title) => {
+                      closeDetail();
+                      onDeleteExpense(id, title);
+                    }
+                  : undefined
+              }
+            />
+            <PhotoViewerSheet
+              uri={viewerUri}
+              uris={allProofs.map((entry) => entry.uri)}
+              onSelect={setViewerUri}
+              title="Proof of payment"
+              onClose={() => setViewerUri(null)}
+            />
+          </>
+        }
+        onOverlayRequestClose={
+          viewerUri
+            ? () => setViewerUri(null)
+            : detailExpense
+              ? () => setDetailExpenseId(null)
+              : undefined
+        }
+      >
         {detail && (
           <ScrollView
             contentContainerStyle={styles.detailBody}
@@ -293,19 +393,30 @@ export default function PaymentsList({
                 items={covers}
                 currency={currency}
                 empty="No expense shares: this was paid on top of what was owed."
+                onSelectExpenseId={expenses ? setDetailExpenseId : undefined}
               />
             )}
 
-            {!!detail.proofUrls?.length && <Text style={styles.detailLabel}>Proof of payment</Text>}
-            {!!detail.proofUrls?.length && (
+            {allProofs.length > 0 && <Text style={styles.detailLabel}>Proof of payment</Text>}
+            {allProofs.length > 0 && (
               <ScrollView
                 horizontal
                 showsHorizontalScrollIndicator={false}
+                style={styles.proofScroll}
                 contentContainerStyle={styles.proofRow}
               >
-                {detail.proofUrls.map((uri) => (
-                  <Pressable key={uri} onPress={() => setViewerUri(uri)}>
-                    <Image source={{ uri }} style={styles.detailImage} contentFit="cover" />
+                {allProofs.map((entry) => (
+                  <Pressable
+                    key={entry.uri}
+                    style={styles.proofWrap}
+                    onPress={() => setViewerUri(entry.uri)}
+                  >
+                    <SmartImage uri={entry.uri} style={styles.detailImage} contentFit="cover" />
+                    {entry.queued && (
+                      <View style={styles.queuedPill}>
+                        <Text style={styles.queuedPillText}>Queued</Text>
+                      </View>
+                    )}
                   </Pressable>
                 ))}
               </ScrollView>
@@ -320,8 +431,13 @@ export default function PaymentsList({
                 <Pressable
                   style={styles.editButton}
                   onPress={() => {
+                    const target = detail;
                     setDetailId(null);
-                    onEditSettlement(detail);
+                    if (handoffTimer.current) clearTimeout(handoffTimer.current);
+                    handoffTimer.current = setTimeout(() => {
+                      handoffTimer.current = null;
+                      onEditSettlement(target);
+                    }, 220);
                   }}
                 >
                   <Pencil size={14} color={BrandColors.primary} />
@@ -332,19 +448,21 @@ export default function PaymentsList({
             {!!detail.history?.length && (
               <Pressable
                 style={styles.logLink}
-                onPress={() =>
+                onPress={() => {
+                  const target = detail;
+                  setDetailId(null);
                   router.push({
                     pathname: '/edit-log',
                     params: {
                       title: 'Payment',
-                      subtitle: `${first(detail.from)} → ${first(detail.to)} · ${formatMoney(
-                        detail.amount,
+                      subtitle: `${first(target.from)} → ${first(target.to)} · ${formatMoney(
+                        target.amount,
                         currency,
                       )}`,
-                      history: JSON.stringify(detail.history),
+                      history: JSON.stringify(target.history),
                     },
-                  } as any)
-                }
+                  } as any);
+                }}
                 accessibilityRole="link"
                 accessibilityLabel="Open the edit log"
               >
@@ -358,19 +476,6 @@ export default function PaymentsList({
           </ScrollView>
         )}
       </BottomSheet>
-
-      <Modal
-        visible={!!viewerUri}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setViewerUri(null)}
-      >
-        <Pressable style={styles.viewer} onPress={() => setViewerUri(null)}>
-          {viewerUri && (
-            <Image source={{ uri: viewerUri }} style={styles.viewerImage} contentFit="contain" />
-          )}
-        </Pressable>
-      </Modal>
     </>
   );
 }
@@ -463,15 +568,26 @@ const styles = themedStyles(() => ({
   editText: { fontFamily: 'PlusJakartaSans-Bold', fontSize: 14, color: BrandColors.primary },
   detailBody: { gap: Spacing.two, paddingBottom: Spacing.four },
   detailAmount: { fontFamily: 'PlusJakartaSans-Bold', fontSize: 28, color: BrandColors.primary },
+  proofScroll: { flexGrow: 0, flexShrink: 0 },
   proofRow: { gap: Spacing.two },
+  proofWrap: { position: 'relative' },
   detailImage: { width: 120, height: 120, borderRadius: 12 },
-  viewer: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.92)',
+  queuedPill: {
+    position: 'absolute',
+    left: 6,
+    right: 6,
+    bottom: 6,
+    backgroundColor: 'rgba(0,0,0,0.74)',
+    borderRadius: 6,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
     alignItems: 'center',
-    justifyContent: 'center',
   },
-  viewerImage: { width: '100%', height: '100%' },
+  queuedPillText: {
+    fontFamily: 'PlusJakartaSans-SemiBold',
+    fontSize: 10,
+    color: '#FFFFFF',
+  },
   settlementRow: {
     flexDirection: 'row',
     alignItems: 'center',

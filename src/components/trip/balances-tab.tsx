@@ -1,16 +1,18 @@
 import Avatar from '@/components/ui/avatar';
 import { Card, HelperText, ProgressBar, SectionTitle } from '@/components/ui/card';
+import MemberBreakdownSheet from '@/components/trip/member-breakdown-sheet';
 import PaymentsList from '@/components/trip/payments-list';
 import EmptyState from '@/components/ui/empty-state';
 import { BrandColors, Spacing } from '@/constants/theme';
 import WhyOweSheet from '@/components/trip/why-owe-sheet';
-import { pendingBetween } from '@/utils/settle';
+import { debtsWithMe, pendingBetween } from '@/utils/settle';
 import { DebtEdge, Expense, MemberBalance, Settlement } from '@/types/expenses';
 import { TripMember } from '@/types/trips';
 import { formatMoney } from '@/utils/money';
 import { memberLookup } from '@/utils/memberLookup';
 import { remindDebtor } from '@/services/reminders/push';
-import { ArrowRight, HelpCircle, Plus, Scale } from 'lucide-react-native';
+import { useRouter } from 'expo-router';
+import { ArrowRight, ChevronRight, HelpCircle, Plus, Scale, ShoppingBag } from 'lucide-react-native';
 import { useMemo, useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import { themedStyles } from '@/constants/themed-styles';
@@ -26,8 +28,13 @@ interface BalancesTabProps {
   tripId?: string;
   tripName?: string;
   onViewAll?: () => void;
+  /** Number of paid items (direct + settled) for the current user in this trip. */
+  paidItemsCount?: number;
   onEditSettlement?: (settlement: Settlement) => void;
-  onRespond?: (settlement: Settlement, accept: boolean) => void;
+  onRespond?: (settlement: Settlement, accept: boolean) => void | boolean | Promise<void | boolean>;
+  /** Optional handlers forwarded to stacked expense sheets opened from drilldowns. */
+  onEditExpense?: (expense: Expense) => void;
+  onDeleteExpense?: (id: string, title: string) => void;
   onSettle: (preselect?: { from?: string; to?: string; amount?: number }) => void;
   /** Opens "Settle all", offered when you owe more than one person. */
   onSettleAll?: () => void;
@@ -55,9 +62,13 @@ export default function BalancesTab({
   onSettleAll,
   settleLocked,
   onViewAll,
+  paidItemsCount,
   onEditSettlement,
   onRespond,
+  onEditExpense,
+  onDeleteExpense,
 }: BalancesTabProps) {
+  const router = useRouter();
   const [showAllPairs, setShowAllPairs] = useState(false);
   /** Whether the "Debts simplified" card shows its longer explanation. */
   const [simplifyOpen, setSimplifyOpen] = useState(false);
@@ -89,8 +100,18 @@ export default function BalancesTab({
 
   /** Whose debt the "Why?" sheet explains, or ''. */
   const [whyId, setWhyId] = useState('');
+  /** Which member's full expense breakdown sheet is open. */
+  const [breakdownMemberId, setBreakdownMemberId] = useState<string | null>(null);
+  const breakdownMember = useMemo(
+    () => (breakdownMemberId ? (members.find((m) => m.id === breakdownMemberId) ?? null) : null),
+    [breakdownMemberId, members],
+  );
   const myBalance = balances.find((balance) => balance.memberId === currentUserId);
   const myDebts = edges.filter((edge) => edge.from === currentUserId && edge.amount > 0.004);
+  const myInvolvedDebts = useMemo(
+    () => debtsWithMe(edges, currentUserId),
+    [edges, currentUserId],
+  );
   /** Money already sent on this debt that the receiver hasn't confirmed yet. */
   const waitingOn = (edge: DebtEdge) => pendingBetween(settlements, edge.from, edge.to);
   const myNet = myBalance?.net ?? 0;
@@ -138,6 +159,31 @@ export default function BalancesTab({
         </HelperText>
       </View>
 
+      {!!tripId && expenses.length > 0 && (
+        <Pressable
+          style={({ pressed }) => [styles.paidItemsCard, pressed && styles.pressed]}
+          onPress={() =>
+            router.push({ pathname: '/profile/paid-items', params: { tripId } } as any)
+          }
+          accessibilityRole="link"
+        >
+          <View style={styles.paidItemsIcon}>
+            <ShoppingBag size={16} color={BrandColors.info} />
+          </View>
+          <View style={styles.paidItemsBody}>
+            <Text style={styles.paidItemsTitle}>
+              {paidItemsCount && paidItemsCount > 0
+                ? `Items you paid (${paidItemsCount})`
+                : 'Items you paid'}
+            </Text>
+            <Text style={styles.paidItemsHint}>
+              See everything you paid upfront or settled back
+            </Text>
+          </View>
+          <ChevronRight size={16} color={BrandColors.secondary} />
+        </Pressable>
+      )}
+
       <SectionTitle>Who pays who</SectionTitle>
 
       {!!settleLocked && <HelperText>{settleLocked}</HelperText>}
@@ -172,6 +218,7 @@ export default function BalancesTab({
         <View style={styles.list}>
           {edges.map((edge) => {
             const waiting = waitingOn(edge);
+            const involved = edge.from === currentUserId || edge.to === currentUserId;
             const canRemind = edge.to === currentUserId && waiting < edge.amount - 0.004;
             const key = `${edge.from}-${edge.to}`;
             return (
@@ -179,12 +226,17 @@ export default function BalancesTab({
               // inside it: a button inside a button is invalid on the web.
               <View key={key} style={styles.edgeCard}>
                 <Pressable
-                  style={({ pressed }) => [styles.edgeMain, pressed && styles.pressed]}
+                  style={({ pressed }) => [
+                    styles.edgeMain,
+                    !settleLocked && involved && pressed && styles.pressed,
+                  ]}
                   onPress={() =>
-                    !settleLocked && onSettle({ from: edge.from, to: edge.to, amount: edge.amount })
+                    !settleLocked &&
+                    involved &&
+                    onSettle({ from: edge.from, to: edge.to, amount: edge.amount })
                   }
-                  disabled={!!settleLocked}
-                  accessibilityRole="button"
+                  disabled={!!settleLocked || !involved}
+                  accessibilityRole={!settleLocked && involved ? 'button' : undefined}
                   accessibilityLabel={`${who(edge.from)} pays ${who(edge.to)} ${formatMoney(edge.amount, currency)}`}
                 >
                   <View style={styles.avatars}>
@@ -243,7 +295,7 @@ export default function BalancesTab({
                         <Text style={styles.chipText}>{sentKey === key ? 'Sent ✓' : 'Remind'}</Text>
                       </Pressable>
                     )}
-                    {!settleLocked && (
+                    {!settleLocked && involved && (
                       <Pressable
                         onPress={() =>
                           onSettle({ from: edge.from, to: edge.to, amount: edge.amount })
@@ -309,53 +361,72 @@ export default function BalancesTab({
         Member balances
       </SectionTitle>
 
+      <HelperText>Tap a member to see their full expense breakdown.</HelperText>
+
       <View style={styles.list}>
-        {balances.map((balance) => (
-          <Card key={balance.memberId} style={styles.balanceCard}>
-            <View style={styles.balanceTop}>
-              <Avatar
-                name={nameOf(balance.memberId)}
-                size={32}
-                photoURL={photoOf(balance.memberId)}
-              />
-              <Text style={styles.balanceName} numberOfLines={1}>
-                {nameOf(balance.memberId)}
-                {balance.memberId === currentUserId ? ' (you)' : ''}
-              </Text>
-              <Text
-                style={[
-                  styles.balanceNet,
-                  {
-                    color:
-                      balance.net > 0.004
-                        ? BrandColors.success
-                        : balance.net < -0.004
-                          ? BrandColors.error
-                          : BrandColors.secondary,
-                  },
-                ]}
-              >
-                {balance.net > 0.004 ? '+' : ''}
-                {formatMoney(balance.net, currency)}
-              </Text>
-            </View>
+        {balances.map((balance) => {
+          const member = lookup.get(balance.memberId);
+          return (
+            <Pressable
+              key={balance.memberId}
+              style={({ pressed }) => [pressed && styles.pressed]}
+              onPress={() => member && setBreakdownMemberId(member.id)}
+              disabled={!member}
+              accessibilityRole={member ? 'button' : undefined}
+              accessibilityLabel={`View ${nameOf(balance.memberId)} expense breakdown`}
+            >
+              <Card style={styles.balanceCard}>
+                <View style={styles.balanceTop}>
+                  <Avatar
+                    name={nameOf(balance.memberId)}
+                    size={32}
+                    photoURL={photoOf(balance.memberId)}
+                  />
+                  <Text style={styles.balanceName} numberOfLines={1}>
+                    {nameOf(balance.memberId)}
+                    {balance.memberId === currentUserId ? ' (you)' : ''}
+                  </Text>
+                  <Text
+                    style={[
+                      styles.balanceNet,
+                      {
+                        color:
+                          balance.net > 0.004
+                            ? BrandColors.success
+                            : balance.net < -0.004
+                              ? BrandColors.error
+                              : BrandColors.secondary,
+                      },
+                    ]}
+                  >
+                    {balance.net > 0.004 ? '+' : ''}
+                    {formatMoney(balance.net, currency)}
+                  </Text>
+                  {!!member && <ChevronRight size={15} color={BrandColors.secondary} />}
+                </View>
 
-            {showAllPairs && (
-              <View style={styles.balanceMeta}>
-                <Text style={styles.metaText}>Paid {formatMoney(balance.paid, currency)}</Text>
-                <Text style={styles.metaText}>Owes {formatMoney(balance.owed, currency)}</Text>
-              </View>
-            )}
+                {showAllPairs && (
+                  <View style={styles.balanceMeta}>
+                    <Text style={styles.metaText}>
+                      Paid upfront {formatMoney(balance.paid, currency)}
+                    </Text>
+                    <Text style={styles.metaText}>
+                      Share {formatMoney(balance.owed, currency)}
+                    </Text>
+                  </View>
+                )}
 
-            {showAllPairs && balance.paid > 0 && (
-              <ProgressBar
-                ratio={balance.paid / Math.max(balance.paid, balance.owed, 1)}
-                color={BrandColors.base50}
-                height={6}
-              />
-            )}
-          </Card>
-        ))}
+                {showAllPairs && balance.paid > 0 && (
+                  <ProgressBar
+                    ratio={balance.paid / Math.max(balance.paid, balance.owed, 1)}
+                    color={BrandColors.base50}
+                    height={6}
+                  />
+                )}
+              </Card>
+            </Pressable>
+          );
+        })}
       </View>
 
       <SectionTitle
@@ -370,7 +441,7 @@ export default function BalancesTab({
         Payments recorded
       </SectionTitle>
 
-      {!settleLocked && (
+      {!settleLocked && myInvolvedDebts.length > 0 && (
         <Pressable
           style={({ pressed }) => [styles.recordButton, pressed && styles.pressed]}
           onPress={() => onSettle()}
@@ -383,7 +454,9 @@ export default function BalancesTab({
 
       {settlements.length === 0 ? (
         <HelperText>
-          No payments recorded yet. Tap a debt above once someone hands over cash.
+          {myInvolvedDebts.length > 0
+            ? 'No payments recorded yet. Tap Pay or Record payment on one of your balances above once money changes hands.'
+            : 'No payments recorded yet. Payments recorded by the people involved will show up here.'}
         </HelperText>
       ) : (
         <PaymentsList
@@ -395,6 +468,8 @@ export default function BalancesTab({
           currentUserId={currentUserId}
           onEditSettlement={onEditSettlement}
           onRespond={onRespond}
+          onEditExpense={onEditExpense}
+          onDeleteExpense={onDeleteExpense}
         />
       )}
 
@@ -411,6 +486,20 @@ export default function BalancesTab({
         members={members}
         currency={currency}
         currentUserId={currentUserId}
+        onEditExpense={onEditExpense}
+        onDeleteExpense={onDeleteExpense}
+      />
+
+      <MemberBreakdownSheet
+        member={breakdownMember}
+        onClose={() => setBreakdownMemberId(null)}
+        members={members}
+        expenses={expenses}
+        settlements={settlements}
+        currency={currency}
+        currentUserId={currentUserId}
+        onEditExpense={onEditExpense}
+        onDeleteExpense={onDeleteExpense}
       />
     </View>
   );
@@ -480,6 +569,35 @@ const styles = themedStyles(() => ({
     fontFamily: 'PlusJakartaSans-ExtraBold',
     fontSize: 26,
     color: BrandColors.primary,
+  },
+  paidItemsCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.three,
+    backgroundColor: BrandColors.surfaceAlt,
+    borderWidth: 1,
+    borderColor: BrandColors.border,
+    borderRadius: 15,
+    padding: Spacing.three,
+  },
+  paidItemsIcon: {
+    width: 36,
+    height: 36,
+    borderRadius: 11,
+    backgroundColor: BrandColors.infoBg,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  paidItemsBody: { flex: 1, gap: 2 },
+  paidItemsTitle: {
+    fontFamily: 'PlusJakartaSans-Bold',
+    fontSize: 14,
+    color: BrandColors.primary,
+  },
+  paidItemsHint: {
+    fontFamily: 'PlusJakartaSans-Regular',
+    fontSize: 12,
+    color: BrandColors.secondary,
   },
   list: {
     gap: Spacing.two,

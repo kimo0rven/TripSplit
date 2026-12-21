@@ -49,8 +49,8 @@ const TOTAL_LABELS: RegExp[] = [
 const NOT_TOTAL =
   /\b(SUB\s*-?\s*TOTAL|TOTAL\s*(QTY|QUANTITY|ITEMS?|PCS|DISCOUNTS?|SAVINGS|VAT|TAX)|CASH|CHANGE|TENDER(ED)?|VAT(ABLE)?|VAT-?EXEMPT|ZERO\s*RATED|DISCOUNT|SENIOR|PWD|SERVICE\s*CHARGE|TIP|POINTS|BALANCE\s*(REMAINING|LEFT))\b/;
 
-/** An amount with centavos: 1,234.50 · P250.00 · ₱ 99.75 · PHP 1 234.00. */
-const MONEY = /(?:₱|PHP|P)?\s*(\d{1,3}(?:[,\s]\d{3})+|\d+)\.(\d{2})(?!\d)/g;
+/** An amount with centavos: 1,234.50 · P250.00 · ₱ 99.75. */
+const MONEY = /(?:₱|PHP|P)?\s*(\d{1,3}(?:,\d{3})+|\d+)\.(\d{2})(?!\d)/g;
 
 /** Anything this large is a phone number, TIN or card number read as money. */
 const MAX_AMOUNT = 1_000_000;
@@ -158,7 +158,10 @@ const cleanItemName = (text: string): string =>
 const readItems = (lines: string[]): ReceiptLine[] => {
   const end = lines.findIndex((line) => {
     const upper = line.toUpperCase();
-    return /\bSUB\s*-?\s*TOTAL\b/.test(upper) || TOTAL_LABELS.some((label) => label.test(upper));
+    return (
+      /\bSUB\s*-?\s*TOTAL\b/.test(upper) ||
+      (!NOT_TOTAL.test(upper) && TOTAL_LABELS.some((label) => label.test(upper)))
+    );
   });
   const body = end >= 0 ? lines.slice(0, end) : lines;
   const items: ReceiptLine[] = [];

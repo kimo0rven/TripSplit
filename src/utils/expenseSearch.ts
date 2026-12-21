@@ -65,8 +65,11 @@ export const matchesText = (
   return words.every((word) => {
     const number = word.replace(/[,₱$]/g, '');
     if (/^\d+(\.\d+)?$/.test(number)) {
-      // A number is an amount: whole pesos match, so "250" finds 250.00.
-      return Math.floor(expense.amount) === Math.floor(Number(number)) || haystack.includes(number);
+      // A whole number matches whole pesos ("250" finds 250.00); decimals must match accurately.
+      if (!number.includes('.') && Math.floor(expense.amount) === Math.floor(Number(number))) {
+        return true;
+      }
+      return haystack.includes(number);
     }
     return haystack.includes(word);
   });
@@ -89,8 +92,8 @@ export const findExpenses = <T extends ExpenseLike>(
 ): T[] => {
   const found = expenses.filter((expense) => {
     if (query.category && (expense.category || 'other') !== query.category) return false;
-    if (query.payerId && !(query.payerId in (expense.paidBy ?? {}))) return false;
-    if (query.sharedWith && !(query.sharedWith in (expense.shares ?? {}))) return false;
+    if (query.payerId && !(Number(expense.paidBy?.[query.payerId]) > 0)) return false;
+    if (query.sharedWith && !(Number(expense.shares?.[query.sharedWith]) > 0)) return false;
     if (query.day && expense.spentOn !== query.day) return false;
     return matchesText(expense, query.text ?? '', nameOf, categoryName);
   });

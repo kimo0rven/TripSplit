@@ -46,10 +46,11 @@ export const formatPayNumber = (method: Pick<PayMethod, 'kind' | 'number'>): str
 
 /** What is wrong with a method before saving, or ''. */
 export const payMethodProblem = (method: PayMethod): string => {
-  if (!method.number.trim() && !method.qrUrl) return 'Add a number or a QR.';
   if (method.kind === 'gcash' || method.kind === 'maya') {
-    const digits = method.number.replace(/\D/g, '');
-    if (digits && !/^(09|639)\d{9}$/.test(digits)) {
+    const trimmed = method.number.trim();
+    if (!trimmed && !method.qrUrl) return 'Add a number or a QR.';
+    const digits = trimmed.replace(/\D/g, '');
+    if (trimmed && !/^(09|639)\d{9}$/.test(digits)) {
       return 'That doesn’t look like a mobile number. It should start with 09 and have 11 digits.';
     }
   }
@@ -73,13 +74,22 @@ export const cleanPayMethods = (value: unknown): PayMethod[] => {
         typeof (item as PayMethod).id === 'string' &&
         PAY_KINDS.some((kind) => kind.key === (item as PayMethod).kind),
     )
-    .map((item) => ({
-      id: item.id,
-      kind: item.kind,
-      accountName: String(item.accountName ?? '').trim(),
-      number: String(item.number ?? '').trim(),
-      ...(item.provider?.trim() ? { provider: item.provider.trim() } : {}),
-      ...(item.qrUrl ? { qrUrl: item.qrUrl } : {}),
-    }))
-    .filter((item) => item.number || item.qrUrl);
+    .map((item) => {
+      const provider = typeof item.provider === 'string' ? item.provider.trim() : '';
+      const qrUrl = typeof item.qrUrl === 'string' ? item.qrUrl.trim() : '';
+      return {
+        id: item.id,
+        kind: item.kind,
+        accountName: String(item.accountName ?? '').trim(),
+        number: String(item.number ?? '').trim(),
+        ...(provider ? { provider } : {}),
+        ...(qrUrl ? { qrUrl } : {}),
+      };
+    })
+    .filter(
+      (item) =>
+        Boolean(item.number) ||
+        Boolean(item.qrUrl) ||
+        ((item.kind === 'bank' || item.kind === 'other') && Boolean(item.accountName)),
+    );
 };

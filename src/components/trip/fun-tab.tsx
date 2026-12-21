@@ -1,3 +1,4 @@
+import Avatar from '@/components/ui/avatar';
 import { Card, HelperText, SectionTitle } from '@/components/ui/card';
 import GuessCard from '@/components/trip/guess-card';
 import SoundtrackCard from '@/components/trip/soundtrack-card';
@@ -6,23 +7,35 @@ import SplitRoulette from '@/components/trip/split-roulette';
 import { BrandColors, Spacing, isDarkTheme } from '@/constants/theme';
 import { Expense, Settlement } from '@/types/expenses';
 import { Trip, TripMember } from '@/types/trips';
-import { lastPayerOf, pickRandomPayer, tripAwards, tripCountdown } from '@/utils/fun';
+import {
+  EMPTY_ELIMINATION,
+  eliminateFromWheel,
+  lastPayerOf,
+  pickRandomPayer,
+  resetWheelEliminations,
+  restoreToWheel,
+  tripAwards,
+  tripCountdown,
+  undoWheelChange,
+  WheelEliminationState,
+} from '@/utils/fun';
 import { formatMoney } from '@/utils/money';
-import { ReactNode, useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import {
   ArrowLeftRight,
   Cake,
-  Crown,
   Dices,
   Flame,
-  Gift,
   Medal,
   PartyPopper,
+  Plus,
+  RotateCcw,
   Sparkles,
   Trophy,
+  Undo2,
   Wallet,
 } from 'lucide-react-native';
-import { Text, View } from 'react-native';
+import { Pressable, Text, View } from 'react-native';
 import { themedStyles } from '@/constants/themed-styles';
 
 interface FunTabProps {
@@ -92,10 +105,155 @@ export default function FunTab({
 
   const [picked, setPicked] = useState<TripMember | null>(null);
   const [spinning, setSpinning] = useState(false);
+  const [wheelMode, setWheelMode] = useState<'normal' | 'elimination'>('normal');
+  const [elimination, setElimination] = useState<WheelEliminationState>(EMPTY_ELIMINATION);
+  /** Participant who just landed in Elimination mode; stays shown on the wheel until the next spin. */
+  const [pendingEliminateId, setPendingEliminateId] = useState<string | null>(null);
+  const [queuedSpin, setQueuedSpin] = useState<{
+    id: number;
+    direction?: 1 | -1;
+    speed?: number;
+  } | null>(null);
+  const [resetHighlightKey, setResetHighlightKey] = useState(0);
+  const spinSeq = useRef(0);
+
+  const eliminatedSet = useMemo(
+    () => new Set(elimination.eliminatedIds),
+    [elimination.eliminatedIds],
+  );
+
+  const activeWheelMembers = useMemo(
+    () =>
+      wheelMode === 'elimination'
+        ? members.filter((member) => !eliminatedSet.has(member.id))
+        : members,
+    [members, wheelMode, eliminatedSet],
+  );
+
+  const eliminatedMembers = useMemo(
+    () =>
+      elimination.eliminatedIds
+        .map((id) => members.find((member) => member.id === id))
+        .filter((member): member is TripMember => Boolean(member)),
+    [elimination.eliminatedIds, members],
+  );
+
+  const pendingEliminatedMember = pendingEliminateId
+    ? (activeWheelMembers.find((member) => member.id === pendingEliminateId) ?? null)
+    : null;
+
+  const remainingAfterPending = useMemo(
+    () =>
+      pendingEliminateId
+        ? activeWheelMembers.filter((member) => member.id !== pendingEliminateId)
+        : activeWheelMembers,
+    [activeWheelMembers, pendingEliminateId],
+  );
+
+  const survivor =
+    wheelMode === 'elimination' && members.length > 1 && remainingAfterPending.length === 1
+      ? remainingAfterPending[0]
+      : null;
 
   /* The draw itself. The wheel calls this first, then animates to the answer, so
      the result never comes from wherever the ring happens to stop. */
-  const drawPayer = () => pickRandomPayer(members, lastPayerOf(expenses));
+  const drawPayer = () => {
+    if (wheelMode === 'elimination') {
+      return pickRandomPayer(activeWheelMembers, undefined);
+    }
+    return pickRandomPayer(members, lastPayerOf(expenses));
+  };
+
+  const switchWheelMode = (next: 'normal' | 'elimination') => {
+    if (spinning || next === wheelMode) return;
+    setPendingEliminateId(null);
+    setPicked(null);
+    setResetHighlightKey((k) => k + 1);
+    setWheelMode(next);
+  };
+
+  const handleEliminationSettle = (member: TripMember) => {
+    setPicked(member);
+    onPickPayer?.(member);
+    if (wheelMode !== 'elimination') return;
+    setPendingEliminateId(member.id);
+  };
+
+  /**
+   * Intercepts the next spin while an eliminated participant is still displayed
+   * on the wheel: commits their removal first, then launches the spin cleanly
+   * with the updated remaining slices on the next frame.
+   */
+  const handleBeforeSpin = (options: { direction?: 1 | -1; speed?: number }) => {
+    if (wheelMode !== 'elimination' || !pendingEliminateId) return false;
+    const toRemove = pendingEliminateId;
+    setPendingEliminateId(null);
+    setPicked(null);
+    setElimination((previous) => eliminateFromWheel(previous, toRemove));
+    spinSeq.current += 1;
+    setQueuedSpin({ id: spinSeq.current, direction: options.direction, speed: options.speed });
+    return true;
+  };
+
+  const handleUndoWheel = () => {
+    if (spinning) return;
+    if (pendingEliminateId) {
+      setPendingEliminateId(null);
+      setPicked(null);
+      setResetHighlightKey((k) => k + 1);
+      return;
+    }
+    setPicked(null);
+    setResetHighlightKey((k) => k + 1);
+    setElimination((previous) => undoWheelChange(previous));
+  };
+
+  const handleResetWheel = () => {
+    if (spinning) return;
+    setPendingEliminateId(null);
+    setPicked(null);
+    setResetHighlightKey((k) => k + 1);
+    setElimination((previous) => resetWheelEliminations(previous));
+  };
+
+  const handleRestoreMember = (memberId: string) => {
+    if (spinning) return;
+    const toCommit = pendingEliminateId;
+    setPendingEliminateId(null);
+    setPicked(null);
+    setResetHighlightKey((k) => k + 1);
+    setElimination((previous) => {
+      const base = toCommit ? eliminateFromWheel(previous, toCommit) : previous;
+      return restoreToWheel(base, memberId);
+    });
+  };
+
+  const canUndoWheel = !spinning && (elimination.history.length > 0 || !!pendingEliminateId);
+  const canResetWheel = !spinning && (eliminatedMembers.length > 0 || !!pendingEliminateId);
+  const wheelHeading = spinning
+    ? 'Spinning...'
+    : wheelMode === 'elimination'
+      ? survivor
+        ? pendingEliminatedMember
+          ? `${pendingEliminatedMember.fullname.split(' ')[0]} is out — ${survivor.fullname.split(' ')[0]} wins!`
+          : `${survivor.fullname.split(' ')[0]} is the last one standing!`
+        : pendingEliminatedMember
+          ? `${pendingEliminatedMember.fullname.split(' ')[0]} is eliminated`
+          : 'Elimination wheel'
+      : picked
+        ? `${picked.fullname.split(' ')[0]} pays next`
+        : 'Spin to choose';
+
+  const wheelHint =
+    wheelMode === 'elimination'
+      ? survivor
+        ? `${survivor.fullname.split(' ')[0]} is the last one standing! Reset to play again, Undo to re-spin, or bring someone back below.`
+        : pendingEliminatedMember
+          ? `${pendingEliminatedMember.fullname.split(' ')[0]} will be removed on the next spin · ${remainingAfterPending.length} of ${members.length} remaining.`
+          : `${activeWheelMembers.length} of ${members.length} still in. Whoever the wheel lands on gets removed on the next spin until one person is left.`
+      : picked && !spinning
+        ? 'Whoever just paid the last expense is left out, so the wheel never lands on the same person twice.'
+        : 'For the next round of drinks or the next round of tolls. Nothing is recorded - this is just to end the argument.';
 
   return (
     <View style={styles.wrap}>
@@ -180,62 +338,142 @@ export default function FunTab({
       <Card style={styles.wheelCard}>
         <View style={styles.wheelHeader}>
           <Dices size={18} color={BrandColors.primary} />
-          <Text style={styles.wheelTitle}>
-            {spinning
-              ? 'Spinning...'
-              : picked
-                ? `${picked.fullname.split(' ')[0]} pays next`
-                : 'Spin to choose'}
-          </Text>
+          <Text style={styles.wheelTitle}>{wheelHeading}</Text>
         </View>
 
-        <HelperText>
-          {picked && !spinning
-            ? 'Whoever just paid the last expense is left out, so the wheel never lands on the same person twice.'
-            : 'For the next round of drinks or the next round of tolls. Nothing is recorded - this is just to end the argument.'}
-        </HelperText>
+        {members.length > 1 && (
+          <View style={styles.modeSwitch}>
+            <Pressable
+              style={[styles.modePill, wheelMode === 'normal' && styles.modePillActive]}
+              onPress={() => switchWheelMode('normal')}
+              disabled={spinning}
+              accessibilityRole="button"
+              accessibilityState={{ selected: wheelMode === 'normal' }}
+            >
+              <Text
+                style={[styles.modePillText, wheelMode === 'normal' && styles.modePillTextActive]}
+              >
+                Normal
+              </Text>
+            </Pressable>
+            <Pressable
+              style={[styles.modePill, wheelMode === 'elimination' && styles.modePillActive]}
+              onPress={() => switchWheelMode('elimination')}
+              disabled={spinning}
+              accessibilityRole="button"
+              accessibilityState={{ selected: wheelMode === 'elimination' }}
+            >
+              <Text
+                style={[
+                  styles.modePillText,
+                  wheelMode === 'elimination' && styles.modePillTextActive,
+                ]}
+              >
+                Elimination
+              </Text>
+            </Pressable>
+          </View>
+        )}
+
+        <HelperText>{wheelHint}</HelperText>
 
         <SpinWheel
-          members={members}
+          members={activeWheelMembers}
           spinning={spinning}
           setSpinning={setSpinning}
           draw={drawPayer}
-          onSpinStart={() => setPicked(null)}
-          onSettle={(member) => {
-            setPicked(member);
-            onPickPayer?.(member);
+          disabled={Boolean(survivor)}
+          hubMember={pendingEliminatedMember ?? survivor}
+          onBeforeSpin={handleBeforeSpin}
+          queuedSpin={queuedSpin}
+          resetHighlightKey={resetHighlightKey}
+          buttonLabel={
+            wheelMode === 'elimination'
+              ? survivor
+                ? `${survivor.fullname.split(' ')[0]} wins`
+                : pendingEliminatedMember
+                  ? 'Remove & spin again'
+                  : 'Spin to eliminate'
+              : undefined
+          }
+          onSpinStart={() => {
+            setPicked(null);
           }}
+          onSettle={handleEliminationSettle}
         />
+
+        {wheelMode === 'elimination' && members.length > 1 && (
+          <View style={styles.elimControls}>
+            <View style={styles.elimActionRow}>
+              <Pressable
+                style={({ pressed }) => [
+                  styles.elimBtn,
+                  !canUndoWheel && styles.elimBtnDisabled,
+                  pressed && canUndoWheel && styles.pressed,
+                ]}
+                onPress={handleUndoWheel}
+                disabled={!canUndoWheel}
+                accessibilityRole="button"
+                accessibilityLabel="Undo last wheel change"
+              >
+                <Undo2
+                  size={14}
+                  color={canUndoWheel ? BrandColors.primary : BrandColors.disabled}
+                />
+                <Text style={[styles.elimBtnText, !canUndoWheel && styles.elimBtnTextDisabled]}>
+                  Undo
+                </Text>
+              </Pressable>
+
+              <Pressable
+                style={({ pressed }) => [
+                  styles.elimBtn,
+                  !canResetWheel && styles.elimBtnDisabled,
+                  pressed && canResetWheel && styles.pressed,
+                ]}
+                onPress={handleResetWheel}
+                disabled={!canResetWheel}
+                accessibilityRole="button"
+                accessibilityLabel="Reset wheel participants"
+              >
+                <RotateCcw
+                  size={14}
+                  color={canResetWheel ? BrandColors.primary : BrandColors.disabled}
+                />
+                <Text style={[styles.elimBtnText, !canResetWheel && styles.elimBtnTextDisabled]}>
+                  Reset
+                </Text>
+              </Pressable>
+            </View>
+
+            {eliminatedMembers.length > 0 && (
+              <View style={styles.elimTray}>
+                <Text style={styles.elimTrayLabel}>
+                  Eliminated ({eliminatedMembers.length}) · tap to bring back
+                </Text>
+                <View style={styles.elimChips}>
+                  {eliminatedMembers.map((member) => (
+                    <Pressable
+                      key={member.id}
+                      style={({ pressed }) => [styles.elimChip, pressed && styles.pressed]}
+                      onPress={() => handleRestoreMember(member.id)}
+                      disabled={spinning}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Bring ${member.fullname} back to the wheel`}
+                    >
+                      <Avatar name={member.fullname} size={20} photoURL={member.photoURL} />
+                      <Text style={styles.elimChipName} numberOfLines={1}>
+                        {member.fullname.split(' ')[0]}
+                      </Text>
+                      <Plus size={12} color={BrandColors.info} />
+                    </Pressable>
+                  ))}
+                </View>
+              </View>
+            )}
+          </View>
+        )}
       </Card>
-
-      <SectionTitle>Your trip so far</SectionTitle>
-
-      <View style={styles.tileRow}>
-        <Tile
-          icon={<Gift size={14} color={BrandColors.secondary} />}
-          label="Expenses"
-          value={String(expenses.length)}
-        />
-        <Tile
-          icon={<Wallet size={14} color={BrandColors.secondary} />}
-          label="Spent"
-          value={formatMoney(
-            expenses.reduce((sum, expense) => sum + expense.amount, 0),
-            currency,
-          )}
-        />
-        <Tile
-          icon={<Crown size={14} color={BrandColors.secondary} />}
-          label="People"
-          value={String(members.length)}
-        />
-      </View>
-
-      {members.length > 1 && expenses.length > 0 && (
-        <HelperText>
-          You are {currentUserId ? 'one of' : ''} {members.length} people sharing this trip.
-        </HelperText>
-      )}
 
       <SectionTitle>Sounds and games</SectionTitle>
 
@@ -256,18 +494,6 @@ export default function FunTab({
         actual={spentTotal}
         tripEnded={tripEnded}
       />
-    </View>
-  );
-}
-
-function Tile({ icon, label, value }: { icon: ReactNode; label: string; value: string }) {
-  return (
-    <View style={styles.tile}>
-      {icon}
-      <Text style={styles.tileValue} numberOfLines={1}>
-        {value}
-      </Text>
-      <Text style={styles.tileLabel}>{label}</Text>
     </View>
   );
 }
@@ -405,26 +631,99 @@ const styles = themedStyles(() => ({
     fontSize: 15,
     color: BrandColors.primary,
   },
-  tileRow: {
+  modeSwitch: {
+    flexDirection: 'row',
+    backgroundColor: BrandColors.background,
+    borderWidth: 1,
+    borderColor: BrandColors.border,
+    borderRadius: 12,
+    padding: 3,
+    gap: 4,
+  },
+  modePill: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 7,
+    borderRadius: 9,
+  },
+  modePillActive: {
+    backgroundColor: BrandColors.base50,
+  },
+  modePillText: {
+    fontFamily: 'PlusJakartaSans-SemiBold',
+    fontSize: 12,
+    color: BrandColors.secondary,
+  },
+  modePillTextActive: {
+    fontFamily: 'PlusJakartaSans-Bold',
+    color: BrandColors.onBrand,
+  },
+  elimControls: {
+    gap: Spacing.two,
+    paddingTop: Spacing.one,
+  },
+  elimActionRow: {
     flexDirection: 'row',
     gap: Spacing.two,
   },
-  tile: {
+  elimBtn: {
     flex: 1,
-    backgroundColor: BrandColors.surfaceAlt,
-    borderRadius: 14,
-    paddingVertical: Spacing.two,
-    paddingHorizontal: Spacing.two,
-    gap: 3,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    paddingVertical: 9,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: BrandColors.border,
+    backgroundColor: BrandColors.background,
   },
-  tileValue: {
+  elimBtnDisabled: {
+    opacity: 0.45,
+  },
+  elimBtnText: {
     fontFamily: 'PlusJakartaSans-Bold',
-    fontSize: 14,
+    fontSize: 13,
     color: BrandColors.primary,
   },
-  tileLabel: {
-    fontFamily: 'PlusJakartaSans-Regular',
+  elimBtnTextDisabled: {
+    color: BrandColors.disabled,
+  },
+  elimTray: {
+    gap: Spacing.two,
+    backgroundColor: BrandColors.background,
+    borderWidth: 1,
+    borderColor: BrandColors.border,
+    borderRadius: 12,
+    padding: Spacing.two,
+  },
+  elimTrayLabel: {
+    fontFamily: 'PlusJakartaSans-Medium',
     fontSize: 11,
     color: BrandColors.secondary,
+  },
+  elimChips: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: Spacing.one,
+  },
+  elimChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingLeft: 4,
+    paddingRight: 9,
+    paddingVertical: 4,
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: BrandColors.border,
+    backgroundColor: BrandColors.surfaceAlt,
+  },
+  elimChipName: {
+    fontFamily: 'PlusJakartaSans-SemiBold',
+    fontSize: 12,
+    color: BrandColors.primary,
+    maxWidth: 96,
   },
 }));

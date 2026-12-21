@@ -14,7 +14,7 @@ export type TabSliderItem<K extends string> = { key: K; label: string };
 
 type Props<K extends string> = {
   items: readonly TabSliderItem<K>[];
-  value: K;
+  value: K | null;
   onChange: (key: K) => void;
 };
 
@@ -33,10 +33,7 @@ const SLIDE_MS = 260;
 export default function TabSlider<K extends string>({ items, value, onChange }: Props<K>) {
   const [trackWidth, setTrackWidth] = useState(0);
 
-  const activeIndex = Math.max(
-    0,
-    items.findIndex((item) => item.key === value),
-  );
+  const activeIndex = value === null ? -1 : items.findIndex((item) => item.key === value);
 
   // One width per label, with the gaps between them taken off the total.
   const labelWidth =
@@ -48,7 +45,7 @@ export default function TabSlider<K extends string>({ items, value, onChange }: 
   // Follow the chosen tab. On the first measure this also snaps the pill into
   // place with no animation, so it does not slide in from the left on open.
   useEffect(() => {
-    if (labelWidth <= 0) return;
+    if (labelWidth <= 0 || activeIndex < 0) return;
     const x = activeIndex * (labelWidth + LABEL_GAP);
     const settled = pillWidth.value > 0;
     position.value = settled
@@ -71,7 +68,7 @@ export default function TabSlider<K extends string>({ items, value, onChange }: 
 
   return (
     <View style={styles.track} onLayout={onLayout}>
-      {labelWidth > 0 && <Animated.View style={[styles.pill, pillStyle]} />}
+      {labelWidth > 0 && activeIndex >= 0 && <Animated.View style={[styles.pill, pillStyle]} />}
 
       {items.map((item, index) => (
         <TabLabel
@@ -122,7 +119,12 @@ function TabLabel({
       accessibilityState={{ selected: isActive }}
       accessibilityLabel={label}
     >
-      <Animated.Text style={[weightStyle, labelStyle]} numberOfLines={1}>
+      <Animated.Text
+        style={[weightStyle, labelStyle]}
+        numberOfLines={1}
+        adjustsFontSizeToFit
+        minimumFontScale={0.82}
+      >
         {label}
       </Animated.Text>
     </Pressable>
@@ -150,6 +152,7 @@ const styles = themedStyles(() => ({
     alignItems: 'center',
     justifyContent: 'center',
     paddingVertical: Spacing.two,
+    paddingHorizontal: 2,
     borderRadius: 10,
   },
   // The colour fades with the pill. The font weight cannot be animated, so it

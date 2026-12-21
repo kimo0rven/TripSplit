@@ -1,7 +1,7 @@
 import { fetchExpenses } from '@/services/Firebase/expenseService';
 import { fetchSettlements } from '@/services/Firebase/settlementService';
 import { fetchTrip } from '@/services/Firebase/tripService';
-import { subscribeToDataRefresh } from '@/services/offline/offlineStore';
+import { useLivePaths } from '@/hooks/use-live-paths';
 import { Expense, Settlement } from '@/types/expenses';
 import { Trip } from '@/types/trips';
 import { useFocusEffect } from 'expo-router';
@@ -33,25 +33,25 @@ export function useTripDetails(tripId: string): TripDetails {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
-  // See useActiveTrip: the spinner belongs to the first load only.
-  const loadedOnce = useRef(false);
-
-  // Switching to a different trip is a real new load: what is on screen belongs
-  // to the trip we just left, so it must not be shown as if it were this one.
-  const lastTripId = useRef(tripId);
-  if (lastTripId.current !== tripId) {
-    lastTripId.current = tripId;
-    loadedOnce.current = false;
-  }
+  // Tracks the last tripId we loaded so switching trips shows a fresh spinner
+  // and stale async responses from an earlier trip never overwrite the current one.
+  const loadedTripRef = useRef('');
+  const requestIdRef = useRef(0);
 
   const load = useCallback(async () => {
+    const reqId = ++requestIdRef.current;
+
     if (!tripId) {
       setTrip(null);
       setExpenses([]);
       setSettlements([]);
       setLoading(false);
-      loadedOnce.current = true;
+      loadedTripRef.current = '';
       return;
+    }
+
+    if (loadedTripRef.current !== tripId) {
+      setLoading(true);
     }
 
     try {
@@ -62,6 +62,8 @@ export function useTripDetails(tripId: string): TripDetails {
         fetchSettlements(tripId),
       ]);
 
+      if (reqId !== requestIdRef.current) return;
+
       setTrip(tripData ?? null);
       setExpenses(expenseData);
       setSettlements(settlementData);
@@ -70,30 +72,36 @@ export function useTripDetails(tripId: string): TripDetails {
         setError('This trip could not be found.');
       }
     } catch (err) {
+      if (reqId !== requestIdRef.current) return;
       console.error('Failed to load trip details:', err);
       setError('Could not load this trip.');
     } finally {
-      loadedOnce.current = true;
-      setLoading(false);
+      if (reqId === requestIdRef.current) {
+        loadedTripRef.current = tripId;
+        setLoading(false);
+      }
     }
   }, [tripId]);
 
+  useEffect(() => {
+    return () => {
+      requestIdRef.current += 1;
+    };
+  }, []);
+
   useFocusEffect(
     useCallback(() => {
-      if (!loadedOnce.current) setLoading(true);
-      load();
+      void load();
     }, [load]),
   );
 
-  // A change made in the background lands here on its own, with no spinner.
-  useEffect(() => {
-    if (!tripId) return;
-    return subscribeToDataRefresh((path) => {
-      if (path === `trips/${tripId}` || path.startsWith(`trips/${tripId}/`)) {
-        load();
-      }
-    });
-  }, [tripId, load]);
+  // A change made in the background or on another device lands here live while focused.
+  useLivePaths(
+    tripId ? [`trips/${tripId}`, `trips/${tripId}/expenses`, `trips/${tripId}/settlements`] : [],
+    () => {
+      void load();
+    },
+  );
 
   return { trip, expenses, settlements, loading, error, reload: load, setExpenses, setSettlements };
 }

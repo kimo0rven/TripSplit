@@ -47,6 +47,7 @@ export default function FilterChips({
     <ScrollView
       horizontal
       showsHorizontalScrollIndicator={false}
+      style={styles.scroll}
       contentContainerStyle={styles.row}
       accessibilityLabel={label}
     >
@@ -81,8 +82,13 @@ export default function FilterChips({
 }
 
 const styles = themedStyles(() => ({
+  scroll: {
+    flexGrow: 0,
+    flexShrink: 0,
+  },
   row: {
     flexDirection: 'row',
+    alignItems: 'center',
     gap: Spacing.one,
     paddingRight: Spacing.four,
   },

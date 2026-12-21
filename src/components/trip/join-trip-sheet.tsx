@@ -41,7 +41,7 @@ export default function JoinTripSheet({ preview, code, onClose, onJoined }: Join
   const setError = (message: string) =>
     preview && setAfter({ for: preview, step, ...(message ? { error: message } : {}) });
 
-  const owner = preview?.ownerName?.split(' ')[0] || 'The owner';
+  const owner = preview?.ownerName?.split(' ')[0] || 'The host';
   const dates = preview?.startDate
     ? preview.endDate && preview.endDate !== preview.startDate
       ? `${formatLongDay(preview.startDate)} – ${formatLongDay(preview.endDate)}`

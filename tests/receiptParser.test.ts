@@ -101,4 +101,21 @@ describe('reading a receipt', () => {
   test('one line alone is not offered as an item split', () => {
     assert.equal(parseReceipt(['Taxi fare 250.00', 'TOTAL 250.00']).items, undefined);
   });
+
+  test('quantity separated by space from a 3-digit price is not merged into thousands, and TOTAL QTY does not cut off items', () => {
+    const result = parseReceipt([
+      'Cafe',
+      '1 189.00',
+      'TOTAL QTY 2',
+      'Americano 120.00',
+      'Croissant 95.00',
+      'GRAND TOTAL 215.00',
+    ]);
+    assert.equal(result.total, 215);
+    assert.deepEqual(result.items, [
+      { name: 'Americano', amount: 120 },
+      { name: 'Croissant', amount: 95 },
+    ]);
+    assert.equal(result.itemsMatchTotal, true);
+  });
 });

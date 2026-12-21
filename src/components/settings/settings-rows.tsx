@@ -19,6 +19,7 @@ export function SettingsRow({
   icon: Icon,
   label,
   hint,
+  hintTone = 'muted',
   value,
   onPress,
   destructive,
@@ -26,6 +27,8 @@ export function SettingsRow({
   icon: LucideIcon;
   label: string;
   hint?: string;
+  /** Optional colour tint for the hint line (e.g. update check status). */
+  hintTone?: 'muted' | 'success' | 'error';
   value?: string;
   onPress: () => void;
   /** Tints the label red, for rows that throw something away. */
@@ -36,7 +39,17 @@ export function SettingsRow({
       <Icon size={20} color={destructive ? BrandColors.error : BrandColors.primary} />
       <View style={hint ? styles.rowText : styles.rowLabelWrap}>
         <Text style={[styles.rowLabel, destructive && styles.rowLabelDestructive]}>{label}</Text>
-        {!!hint && <Text style={styles.rowHint}>{hint}</Text>}
+        {!!hint && (
+          <Text
+            style={[
+              styles.rowHint,
+              hintTone === 'success' && styles.rowHintSuccess,
+              hintTone === 'error' && styles.rowHintError,
+            ]}
+          >
+            {hint}
+          </Text>
+        )}
       </View>
       {!!value && <Text style={styles.rowValue}>{value}</Text>}
       <ChevronRight size={18} color={BrandColors.secondary} />
@@ -107,5 +120,7 @@ const styles = themedStyles(() => ({
   rowLabel: { fontFamily: 'PlusJakartaSans-Medium', fontSize: 15, color: BrandColors.primary },
   rowLabelDestructive: { color: BrandColors.error },
   rowHint: { fontFamily: 'PlusJakartaSans-Regular', fontSize: 12, color: BrandColors.secondary },
+  rowHintSuccess: { fontFamily: 'PlusJakartaSans-Medium', color: BrandColors.success },
+  rowHintError: { fontFamily: 'PlusJakartaSans-Medium', color: BrandColors.error },
   rowValue: { fontFamily: 'PlusJakartaSans-Regular', fontSize: 14, color: BrandColors.secondary },
 }));

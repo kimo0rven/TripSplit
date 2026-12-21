@@ -1,7 +1,9 @@
 import PrimaryButton from '@/components/Button/primary-button';
+import MemberBreakdownSheet from '@/components/trip/member-breakdown-sheet';
 import { PayToCard } from '@/components/trip/settle/pay-to-card';
 import Avatar from '@/components/ui/avatar';
 import BottomSheet from '@/components/ui/bottom-sheet';
+import PhotoViewerSheet from '@/components/ui/photo-viewer-sheet';
 import { BrandColors, Spacing, isDarkTheme } from '@/constants/theme';
 import {
   acceptFriendRequest,
@@ -11,30 +13,22 @@ import {
   fetchUserFriends,
   removeFriendRequest,
 } from '@/services/Firebase/friendService';
+import { Expense, Settlement } from '@/types/expenses';
 import { TripMember } from '@/types/trips';
 import { memberOrigin } from '@/utils/joinInvite';
 import { formatMoney } from '@/utils/money';
 import {
-  ArrowLeft,
   Check,
   ChevronRight,
   Clock,
   Crown,
+  Receipt,
   UserCheck,
   UserMinus,
   UserPlus,
 } from 'lucide-react-native';
-import { useEffect, useRef, useState } from 'react';
-import {
-  ActivityIndicator,
-  Animated,
-  Easing,
-  Platform,
-  Pressable,
-  ScrollView,
-  Text,
-  View,
-} from 'react-native';
+import { useEffect, useState } from 'react';
+import { ActivityIndicator, Pressable, ScrollView, Text, View } from 'react-native';
 import { themedStyles } from '@/constants/themed-styles';
 
 interface TripMembersSheetProps {
@@ -52,6 +46,12 @@ interface TripMembersSheetProps {
   onRemove: (member: TripMember) => void;
   /** Opens the invite screen. */
   onInvite: () => void;
+  /** Trip expenses and payments so "View expense breakdown" stacks cleanly on top. */
+  expenses?: Expense[];
+  settlements?: Settlement[];
+  /** Optional handlers forwarded through the stacked breakdown → expense sheets. */
+  onEditExpense?: (expense: Expense) => void;
+  onDeleteExpense?: (id: string, title: string) => void;
 }
 
 /**
@@ -73,42 +73,34 @@ export default function TripMembersSheet({
   isOwner,
   onRemove,
   onInvite,
+  expenses,
+  settlements = [],
+  onEditExpense,
+  onDeleteExpense,
 }: TripMembersSheetProps) {
   const [viewingId, setViewingId] = useState<string | null>(null);
+  const [breakdownMemberId, setBreakdownMemberId] = useState<string | null>(null);
+  const [qrView, setQrView] = useState<{ uri: string; title: string } | null>(null);
   const [friendIds, setFriendIds] = useState<Set<string>>(new Set());
   const [outgoingIds, setOutgoingIds] = useState<Set<string>>(new Set());
   const [incomingIds, setIncomingIds] = useState<Set<string>>(new Set());
+  const [friendsLoaded, setFriendsLoaded] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [friendError, setFriendError] = useState('');
-  const [viewFade] = useState(() => new Animated.Value(1));
-  const [viewSlide] = useState(() => new Animated.Value(0));
-  const prevViewingId = useRef<string | null>(null);
 
   useEffect(() => {
-    if (prevViewingId.current === viewingId) return;
-    const enteringProfile = !!viewingId;
-    prevViewingId.current = viewingId;
-    const native = Platform.OS !== 'web';
-    viewFade.setValue(0);
-    viewSlide.setValue(enteringProfile ? 24 : -24);
-    Animated.parallel([
-      Animated.timing(viewFade, {
-        toValue: 1,
-        duration: 200,
-        easing: Easing.out(Easing.quad),
-        useNativeDriver: native,
-      }),
-      Animated.timing(viewSlide, {
-        toValue: 0,
-        duration: 210,
-        easing: Easing.out(Easing.cubic),
-        useNativeDriver: native,
-      }),
-    ]).start();
-  }, [viewingId, viewFade, viewSlide]);
-
-  useEffect(() => {
-    if (!visible || !currentUserId) return;
+    if (!visible) {
+      setViewingId(null);
+      setBreakdownMemberId(null);
+      setQrView(null);
+      setFriendError('');
+      setFriendsLoaded(false);
+      return;
+    }
+    if (!currentUserId) {
+      setFriendsLoaded(true);
+      return;
+    }
     let active = true;
 
     Promise.all([
@@ -117,11 +109,10 @@ export default function TripMembersSheet({
       fetchIncomingRequests(currentUserId).catch(() => []),
     ]).then(([friends, outgoing, incoming]) => {
       if (!active) return;
-      setViewingId(null);
-      setFriendError('');
       setFriendIds(new Set(friends.map((f) => f.id)));
       setOutgoingIds(new Set(outgoing.map((r) => r.toId)));
       setIncomingIds(new Set(incoming.map((r) => r.fromId)));
+      setFriendsLoaded(true);
     });
 
     return () => {
@@ -132,7 +123,27 @@ export default function TripMembersSheet({
   const firstNameOf = (id: string) =>
     members.find((member) => member.id === id)?.fullname?.split(' ')[0] || 'someone who left';
 
-  const viewing = viewingId ? (members.find((m) => m.id === viewingId) ?? null) : null;
+  const viewing =
+    visible && viewingId ? (members.find((m) => m.id === viewingId) ?? null) : null;
+  const breakdownMember =
+    visible && breakdownMemberId
+      ? (members.find((m) => m.id === breakdownMemberId) ?? null)
+      : null;
+  const activeQr = visible ? qrView : null;
+
+  const handleCloseAll = () => {
+    setQrView(null);
+    setBreakdownMemberId(null);
+    setViewingId(null);
+    onClose();
+  };
+
+  const closeProfile = () => {
+    setQrView(null);
+    setBreakdownMemberId(null);
+    setFriendError('');
+    setViewingId(null);
+  };
 
   const handleAddFriend = async (member: TripMember) => {
     if (!currentUserId || busyId) return;
@@ -202,25 +213,13 @@ export default function TripMembersSheet({
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
       >
-        <Pressable
-          style={({ pressed }) => [styles.backLink, pressed && styles.pressed]}
-          onPress={() => {
-            setFriendError('');
-            setViewingId(null);
-          }}
-          accessibilityRole="button"
-        >
-          <ArrowLeft size={16} color={BrandColors.primary} />
-          <Text style={styles.backLinkText}>All members</Text>
-        </Pressable>
-
         <View style={styles.profileHero}>
           <View style={styles.avatarRing}>
             <Avatar name={member.fullname} size={72} photoURL={member.photoURL} />
           </View>
           <View style={styles.profileNameRow}>
             <Text style={styles.profileName} numberOfLines={1}>
-              {member.fullname || member.email || 'Member'}
+              {member.fullname || 'Member'}
               {isMe ? ' (you)' : ''}
             </Text>
             {isOwnerRow && (
@@ -229,11 +228,10 @@ export default function TripMembersSheet({
                   size={10}
                   color={isDarkTheme() ? BrandColors.onBrand : BrandColors.base700}
                 />
-                <Text style={styles.ownerText}>Owner</Text>
+                <Text style={styles.ownerText}>Host</Text>
               </View>
             )}
           </View>
-          {!!member.email && <Text style={styles.profileEmail}>{member.email}</Text>}
           {!!origin && <Text style={styles.profileMeta}>{origin}</Text>}
         </View>
 
@@ -254,11 +252,28 @@ export default function TripMembersSheet({
           </Text>
         </View>
 
+        {!!expenses && (
+          <Pressable
+            style={({ pressed }) => [styles.breakdownBtn, pressed && styles.pressed]}
+            onPress={() => setBreakdownMemberId(member.id)}
+            accessibilityRole="button"
+            accessibilityLabel={`View ${member.fullname || 'member'} expense breakdown`}
+          >
+            <Receipt size={16} color={BrandColors.info} />
+            <Text style={styles.breakdownBtnText}>View expense breakdown</Text>
+            <ChevronRight size={16} color={BrandColors.secondary} />
+          </Pressable>
+        )}
+
         {!!friendError && <Text style={styles.errorText}>{friendError}</Text>}
 
         {!isMe && (
           <View style={styles.profileActions}>
-            {isFriend ? (
+            {!friendsLoaded ? (
+              <View style={styles.loadingFriendRow}>
+                <ActivityIndicator size="small" color={BrandColors.secondary} />
+              </View>
+            ) : isFriend ? (
               <View style={styles.friendPill}>
                 <UserCheck size={16} color={BrandColors.success} />
                 <Text style={styles.friendStatusText}>Already friends</Text>
@@ -321,13 +336,17 @@ export default function TripMembersSheet({
             payeeLabel={firstName}
             isYou={isMe}
             compact
+            onOpenQr={(uri, title) => setQrView({ uri, title })}
           />
         )}
 
         {isOwner && !isOwnerRow && !isMe && (
           <PrimaryButton
             title={`Remove ${firstName} from trip`}
-            onPress={() => onRemove(member)}
+            onPress={() => {
+              handleCloseAll();
+              onRemove(member);
+            }}
             buttonColor={BrandColors.errorBg}
             textColor={BrandColors.error}
             borderColor={BrandColors.errorBg}
@@ -341,137 +360,170 @@ export default function TripMembersSheet({
   return (
     <BottomSheet
       visible={visible}
-      title={viewing ? 'Member profile' : 'Members'}
-      onClose={() => {
-        setViewingId(null);
-        onClose();
-      }}
+      title="Members"
+      onClose={handleCloseAll}
+      overlay={
+        <BottomSheet
+          nested
+          visible={!!viewing}
+          title="Member profile"
+          onClose={closeProfile}
+          overlay={
+            <>
+              {!!expenses && (
+                <MemberBreakdownSheet
+                  nested
+                  member={breakdownMember}
+                  onClose={() => setBreakdownMemberId(null)}
+                  members={members}
+                  expenses={expenses}
+                  settlements={settlements}
+                  currency={currency}
+                  currentUserId={currentUserId}
+                  onEditExpense={
+                    onEditExpense
+                      ? (expense) => {
+                          handleCloseAll();
+                          onEditExpense(expense);
+                        }
+                      : undefined
+                  }
+                  onDeleteExpense={
+                    onDeleteExpense
+                      ? (id, title) => {
+                          handleCloseAll();
+                          onDeleteExpense(id, title);
+                        }
+                      : undefined
+                  }
+                />
+              )}
+              <PhotoViewerSheet
+                uri={activeQr?.uri ?? null}
+                title={activeQr?.title}
+                tripId={tripId}
+                onClose={() => setQrView(null)}
+              />
+            </>
+          }
+        >
+          {viewing ? renderProfile(viewing) : null}
+        </BottomSheet>
+      }
     >
-      <Animated.View style={{ opacity: viewFade, transform: [{ translateX: viewSlide }] }}>
-        {viewing ? (
-          renderProfile(viewing)
-        ) : (
-          <ScrollView
-            contentContainerStyle={styles.content}
-            showsVerticalScrollIndicator={false}
-            keyboardShouldPersistTaps="handled"
-          >
-            <Text style={styles.hint}>
-              {isOwner
-                ? 'Tap any member to view their profile or add them as a friend. You can remove anyone whose money is settled.'
-                : 'Tap any member to view their profile or add them as a friend. Only the trip owner can remove someone.'}
-            </Text>
+      <ScrollView
+        contentContainerStyle={styles.content}
+        showsVerticalScrollIndicator={false}
+        keyboardShouldPersistTaps="handled"
+      >
+        <Text style={styles.hint}>
+          {isOwner
+            ? 'Tap any member to view their profile or add them as a friend. You can remove anyone whose money is settled.'
+            : 'Tap any member to view their profile or add them as a friend. Only the trip host can remove someone.'}
+        </Text>
 
-            {/* "Let in by Kim", "Joined with the invite code": how each person got in. */}
-            <View style={styles.list}>
-              {members.map((member) => {
-                const net = balances[member.id] ?? 0;
-                const isMe = member.id === currentUserId;
-                const isOwnerRow = member.role === 'owner';
+        {/* "Let in by Kim", "Joined with the invite code": how each person got in. */}
+        <View style={styles.list}>
+          {members.map((member) => {
+            const net = balances[member.id] ?? 0;
+            const isMe = member.id === currentUserId;
+            const isOwnerRow = member.role === 'owner';
 
-                return (
-                  <View key={member.id} style={styles.rowCard}>
-                    <View style={styles.row}>
-                      <Pressable
-                        style={({ pressed }) => [styles.rowMain, pressed && styles.pressed]}
-                        onPress={() => {
-                          setFriendError('');
-                          setViewingId(member.id);
-                        }}
-                        accessibilityRole="button"
-                        accessibilityLabel={`View ${member.fullname || 'member'} profile`}
-                      >
-                        <Avatar name={member.fullname} size={40} photoURL={member.photoURL} />
+            return (
+              <View key={member.id} style={styles.rowCard}>
+                <View style={styles.row}>
+                  <Pressable
+                    style={({ pressed }) => [styles.rowMain, pressed && styles.pressed]}
+                    onPress={() => {
+                      setFriendError('');
+                      setViewingId(member.id);
+                    }}
+                    accessibilityRole="button"
+                    accessibilityLabel={`View ${member.fullname || 'member'} profile`}
+                  >
+                    <Avatar name={member.fullname} size={40} photoURL={member.photoURL} />
 
-                        <View style={styles.info}>
-                          <View style={styles.nameRow}>
-                            <Text style={styles.name} numberOfLines={1}>
-                              {member.fullname || member.email || 'Member'}
-                              {isMe ? ' (you)' : ''}
-                            </Text>
-                            {isOwnerRow && (
-                              <View style={styles.ownerBadge}>
-                                <Crown
-                                  size={10}
-                                  color={isDarkTheme() ? BrandColors.onBrand : BrandColors.base700}
-                                />
-                                <Text style={styles.ownerText}>Owner</Text>
-                              </View>
-                            )}
+                    <View style={styles.info}>
+                      <View style={styles.nameRow}>
+                        <Text style={styles.name} numberOfLines={1}>
+                          {member.fullname || 'Member'}
+                          {isMe ? ' (you)' : ''}
+                        </Text>
+                        {isOwnerRow && (
+                          <View style={styles.ownerBadge}>
+                            <Crown
+                              size={10}
+                              color={isDarkTheme() ? BrandColors.onBrand : BrandColors.base700}
+                            />
+                            <Text style={styles.ownerText}>Host</Text>
                           </View>
+                        )}
+                      </View>
 
-                          {!!member.email && (
-                            <Text style={styles.email} numberOfLines={1}>
-                              {member.email}
-                            </Text>
-                          )}
-
-                          {!!memberOrigin(member, firstNameOf) && (
-                            <Text style={styles.email} numberOfLines={1}>
-                              {memberOrigin(member, firstNameOf)}
-                            </Text>
-                          )}
-
-                          <Text
-                            style={[
-                              styles.balance,
-                              net > 0 && styles.balancePositive,
-                              net < 0 && styles.balanceNegative,
-                            ]}
-                          >
-                            {Math.abs(net) < 0.01
-                              ? 'Settled up'
-                              : net > 0
-                                ? `is owed ${formatMoney(net, currency)}`
-                                : `owes ${formatMoney(-net, currency)}`}
-                          </Text>
-                        </View>
-
-                        <ChevronRight size={16} color={BrandColors.secondary} />
-                      </Pressable>
-
-                      {/* The owner cannot remove themselves here; leaving is its own
-                          flow because it hands the trip over and clears the index. */}
-                      {isOwner && !isOwnerRow && !isMe && (
-                        <Pressable
-                          style={styles.removeButton}
-                          onPress={() => onRemove(member)}
-                          accessibilityRole="button"
-                          accessibilityLabel={`Remove ${member.fullname || 'this member'}`}
-                        >
-                          <UserMinus size={16} color={BrandColors.error} />
-                        </Pressable>
+                      {!!memberOrigin(member, firstNameOf) && (
+                        <Text style={styles.email} numberOfLines={1}>
+                          {memberOrigin(member, firstNameOf)}
+                        </Text>
                       )}
+
+                      <Text
+                        style={[
+                          styles.balance,
+                          net > 0 && styles.balancePositive,
+                          net < 0 && styles.balanceNegative,
+                        ]}
+                      >
+                        {Math.abs(net) < 0.01
+                          ? 'Settled up'
+                          : net > 0
+                            ? `is owed ${formatMoney(net, currency)}`
+                            : `owes ${formatMoney(-net, currency)}`}
+                      </Text>
                     </View>
-                  </View>
-                );
-              })}
-            </View>
 
-            <PrimaryButton
-              title="Invite someone"
-              onPress={() => {
-                onClose();
-                onInvite();
-              }}
-              buttonColor={BrandColors.surfaceAlt}
-              textColor={BrandColors.primary}
-              borderColor={BrandColors.border}
-              borderWidth={1}
-            />
+                    <ChevronRight size={16} color={BrandColors.secondary} />
+                  </Pressable>
 
-            {isOwner && (
-              <View style={styles.noteRow}>
-                <UserPlus size={13} color={BrandColors.secondary} />
-                <Text style={styles.note}>
-                  Someone you remove can rejoin with the invite code, so settle up before removing
-                  them if that is not what you want.
-                </Text>
+                  {/* The owner cannot remove themselves here; leaving is its own
+                      flow because it hands the trip over and clears the index. */}
+                  {isOwner && !isOwnerRow && !isMe && (
+                    <Pressable
+                      style={styles.removeButton}
+                      onPress={() => onRemove(member)}
+                      accessibilityRole="button"
+                      accessibilityLabel={`Remove ${member.fullname || 'this member'}`}
+                    >
+                      <UserMinus size={16} color={BrandColors.error} />
+                    </Pressable>
+                  )}
+                </View>
               </View>
-            )}
-          </ScrollView>
+            );
+          })}
+        </View>
+
+        <PrimaryButton
+          title="Invite someone"
+          onPress={() => {
+            handleCloseAll();
+            onInvite();
+          }}
+          buttonColor={BrandColors.surfaceAlt}
+          textColor={BrandColors.primary}
+          borderColor={BrandColors.border}
+          borderWidth={1}
+        />
+
+        {isOwner && (
+          <View style={styles.noteRow}>
+            <UserPlus size={13} color={BrandColors.secondary} />
+            <Text style={styles.note}>
+              Someone you remove can rejoin with the invite code, so settle up before removing them
+              if that is not what you want.
+            </Text>
+          </View>
         )}
-      </Animated.View>
+      </ScrollView>
     </BottomSheet>
   );
 }
@@ -636,8 +688,30 @@ const styles = themedStyles(() => ({
     fontSize: 14,
     color: BrandColors.primary,
   },
+  breakdownBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.two,
+    backgroundColor: BrandColors.surfaceAlt,
+    borderWidth: 1,
+    borderColor: BrandColors.border,
+    borderRadius: 14,
+    paddingHorizontal: Spacing.three,
+    paddingVertical: Spacing.three,
+  },
+  breakdownBtnText: {
+    flex: 1,
+    fontFamily: 'PlusJakartaSans-SemiBold',
+    fontSize: 13,
+    color: BrandColors.primary,
+  },
   profileActions: {
     width: '100%',
+  },
+  loadingFriendRow: {
+    paddingVertical: Spacing.three,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   addFriendBtn: {
     flexDirection: 'row',

@@ -176,6 +176,8 @@ export interface RecurringExpense {
   every: RepeatEvery;
   /** The next day an expense is due, as YYYY-MM-DD. */
   nextDue: string;
+  /** Original day-of-month (1–31) so monthly recurrences don't drift after short months. */
+  anchorDay?: number;
   spentTime?: string;
   notes?: string;
   paidBy: Record<string, number>;

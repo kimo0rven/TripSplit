@@ -51,7 +51,11 @@ export function tripStatus(
  * still counts as a day you can spend money on. A trip with no dates is never
  * over: nothing said when it happens, so it stays open.
  */
-export function tripIsOver(trip: { startDate?: string; endDate?: string }, today: string): boolean {
+export function tripIsOver(
+  trip: { startDate?: string; endDate?: string; closedAt?: string },
+  today: string,
+): boolean {
+  if (trip.closedAt) return true;
   if (!trip.startDate) return false;
   const end = trip.endDate && trip.endDate >= trip.startDate ? trip.endDate : trip.startDate;
   return today > end;
@@ -75,7 +79,7 @@ export function tripIsOver(trip: { startDate?: string; endDate?: string }, today
  * from quietly taking the dashboard over.
  */
 export function resolveActiveTripId(
-  trips: { id: string; startDate?: string; endDate?: string }[],
+  trips: { id: string; startDate?: string; endDate?: string; closedAt?: string }[],
   storedId: string,
   today: string,
   cleared = false,
@@ -92,6 +96,7 @@ export interface ListableTrip {
   createdAt: string;
   startDate?: string;
   endDate?: string;
+  closedAt?: string;
   totalSpent?: number;
   members?: Record<string, { role?: string }>;
 }

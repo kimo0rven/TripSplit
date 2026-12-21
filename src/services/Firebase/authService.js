@@ -5,7 +5,7 @@ import {
   sendEmailVerification,
   signInWithEmailAndPassword,
 } from 'firebase/auth';
-import { ref, set } from 'firebase/database';
+import { ref, set, update } from 'firebase/database';
 import { emailKey } from '@/services/Firebase/privateData';
 
 export async function signIn(email, password) {
@@ -20,18 +20,20 @@ export async function signUp(email, password) {
   const userCredential = await createUserWithEmailAndPassword(auth, email, password);
   const user = userCredential.user;
 
-  Promise.all([
-    set(ref(db, `users/${user.uid}`), {
+  const key = emailKey(user.email || '');
+  await Promise.all([
+    update(ref(db, `users/${user.uid}`), {
       email: user.email,
       createdAt: new Date().toISOString(),
     }),
     // So friends can find them by email; nobody can list the index.
-    set(ref(db, `emailIndex/${emailKey(user.email || '')}`), user.uid),
-    user.getIdToken().then((token) => saveToken(token)),
-  ]).catch((error) => {
-    console.error('Unable to finish saving the new user profile:', error);
-    throw error;
-  });
+    key ? set(ref(db, `emailIndex/${key}`), user.uid) : Promise.resolve(),
+  ]);
+
+  await user
+    .getIdToken()
+    .then((token) => saveToken(token))
+    .catch((error) => console.warn('Could not store the login token:', error));
 
   // The account exists either way. If the email cannot go out now, the
   // "Check your email" screen offers to send it again.

@@ -47,8 +47,9 @@ export interface Coverage {
   open: CoveredShare[];
 }
 
-const cents = (value: number) => Math.round((Number(value) || 0) * 100);
-const counts = (s: SettlementLike) => s.status !== 'declined' && s.status !== 'rejected';
+const cents = (value: number) => Math.round((Number.isFinite(Number(value)) ? Number(value) : 0) * 100);
+const counts = (s: SettlementLike) =>
+  s.status !== 'pending' && s.status !== 'declined' && s.status !== 'rejected';
 
 /** Lines up a member's shares and pays them off with everything they paid. */
 export const coverageFor = (
@@ -103,14 +104,25 @@ export const coverageFor = (
     return taken;
   };
 
-  if (credit > 0) take(credit);
+  let excessReceived = 0;
+  if (credit > 0) {
+    take(credit);
+  } else if (credit < 0) {
+    excessReceived = -credit;
+  }
 
   const byPayment: Record<string, CoveredShare[]> = {};
   settlements
     .filter((s) => counts(s) && s.from === memberId)
     .sort((a, b) => (a.createdAt ?? '').localeCompare(b.createdAt ?? ''))
     .forEach((payment) => {
-      byPayment[payment.id] = take(cents(payment.amount));
+      let avail = cents(payment.amount);
+      if (excessReceived > 0) {
+        const offset = Math.min(avail, excessReceived);
+        avail -= offset;
+        excessReceived -= offset;
+      }
+      byPayment[payment.id] = take(avail);
     });
 
   const open = items

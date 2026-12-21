@@ -143,18 +143,17 @@ export interface BudgetLine {
 export const budgetLine = (expenses: ExpenseLike[], days: string[], today: string): BudgetLine => {
   const lastShown = days.filter((day) => day <= today);
   const shown = lastShown.length ? lastShown : days.slice(0, 1);
-  let running = 0;
+  // Anything recorded before the first chart day still counts.
+  const before = expenses
+    .filter((expense) => days.length && expense.spentOn < days[0])
+    .reduce((sum, expense) => sum + cents(expense.amount), 0);
+  let running = before;
   const spent = shown.map((day) => {
     running += expenses
       .filter((expense) => expense.spentOn === day)
       .reduce((sum, expense) => sum + cents(expense.amount), 0);
     return { day, total: fromCents(running) };
   });
-  // Anything recorded before the first chart day still counts.
-  const before = expenses
-    .filter((expense) => days.length && expense.spentOn < days[0])
-    .reduce((sum, expense) => sum + cents(expense.amount), 0);
-  spent.forEach((point) => (point.total += fromCents(before)));
 
   const daysSoFar = shown.length;
   const soFar = spent.length ? spent[spent.length - 1].total : 0;
@@ -184,6 +183,8 @@ export const dayPartOf = (time?: string): DayPart | null => {
   const match = (time ?? '').match(/^(\d{1,2}):(\d{2})/);
   if (!match) return null;
   const hour = Number(match[1]);
+  const minute = Number(match[2]);
+  if (hour > 23 || minute > 59) return null;
   if (hour >= 5 && hour < 12) return 'morning';
   if (hour >= 12 && hour < 17) return 'afternoon';
   if (hour >= 17 && hour < 21) return 'evening';
@@ -219,7 +220,17 @@ export const timeGrid = (expenses: ExpenseLike[], days: string[]): TimeGrid => {
 };
 
 const counts = (payment: PaymentLike) =>
-  payment.status !== 'declined' && payment.status !== 'rejected';
+  payment.status !== 'pending' &&
+  payment.status !== 'declined' &&
+  payment.status !== 'rejected';
+
+const localDayFromIso = (iso?: string): string => {
+  if (!iso) return '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(iso)) return iso;
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return '';
+  return `${parsed.getFullYear()}-${String(parsed.getMonth() + 1).padStart(2, '0')}-${String(parsed.getDate()).padStart(2, '0')}`;
+};
 
 export interface SettlePoint {
   day: string;
@@ -241,7 +252,7 @@ export const settleProgress = (
 ): SettlePoint[] => {
   const shown = days.filter((day) => day <= today);
   const dayOfPayment = (payment: PaymentLike) =>
-    payment.settledOn || (payment.createdAt ?? '').slice(0, 10);
+    payment.settledOn || localDayFromIso(payment.createdAt);
   return shown.map((day) => {
     const net: Record<string, number> = {};
     expenses
@@ -256,7 +267,10 @@ export const settleProgress = (
       });
     let paidBack = 0;
     payments
-      .filter((payment) => counts(payment) && dayOfPayment(payment) <= day)
+      .filter((payment) => {
+        const payDay = dayOfPayment(payment);
+        return counts(payment) && Boolean(payDay) && payDay <= day;
+      })
       .forEach((payment) => {
         net[payment.from] = (net[payment.from] ?? 0) + cents(payment.amount);
         net[payment.to] = (net[payment.to] ?? 0) - cents(payment.amount);

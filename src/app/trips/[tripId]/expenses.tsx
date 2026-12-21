@@ -1,7 +1,8 @@
 import ErrorState from '@/components/ui/error-state';
 import FilterChips, { FilterOption } from '@/components/ui/filter-chips';
 import ListSkeleton from '@/components/ui/list-skeleton';
-import BackButton from '@/components/Button/back-button';
+import ScreenHeader from '@/components/ui/screen-header';
+import { useSafeBack } from '@/hooks/use-safe-back';
 import ExpenseCards from '@/components/trip/expense-cards';
 import ExpenseDetailSheet from '@/components/trip/expense-detail-sheet';
 import ExpenseForm from '@/components/trip/expense-form';
@@ -14,13 +15,15 @@ import { deleteExpense, fetchExpenses } from '@/services/Firebase/expenseService
 import { saveReactions } from '@/services/Firebase/funService';
 import { fetchTrip } from '@/services/Firebase/tripService';
 import { useAuth } from '@/services/Firebase/useAuth';
+import { useLivePaths } from '@/hooks/use-live-paths';
 import { Expense } from '@/types/expenses';
 import { Trip, TripMember } from '@/types/trips';
-import { formatDay, formatMoney } from '@/utils/money';
+import { formatDay, formatMoney, todayKey } from '@/utils/money';
+import { canRecordMoney } from '@/utils/tripList';
 import { ExpenseSort, findExpenses } from '@/utils/expenseSearch';
 import { TextfieldLeftIcon } from '@/components/ui/text-input-field';
 import { shortName } from '@/utils/format';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useLocalSearchParams } from 'expo-router';
 import { Plus, Receipt, Search, SlidersHorizontal } from 'lucide-react-native';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, RefreshControl, ScrollView, Text, View } from 'react-native';
@@ -33,9 +36,9 @@ import { themedStyles } from '@/constants/themed-styles';
  * whole history lives. The dashboard's "View all" opens this same page.
  */
 export default function AllExpensesScreen() {
-  const router = useRouter();
   const { tripId } = useLocalSearchParams<{ tripId: string }>();
   const { currentUser } = useAuth();
+  const goBack = useSafeBack(tripId ? `/trips/${tripId}` : '/dashboard');
 
   const [trip, setTrip] = useState<Trip | null>(null);
   const [expenses, setExpenses] = useState<Awaited<ReturnType<typeof fetchExpenses>>>([]);
@@ -43,6 +46,7 @@ export default function AllExpensesScreen() {
   const [error, setError] = useState('');
   const [pendingDelete, setPendingDelete] = useState<{ id: string; title: string } | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState('');
   const [formOpen, setFormOpen] = useState(false);
   const [editingExpense, setEditingExpense] = useState<Expense | null>(null);
   const [detailId, setDetailId] = useState<string | null>(null);
@@ -88,6 +92,10 @@ export default function AllExpensesScreen() {
     load();
   }, [load]);
 
+  useLivePaths(tripId ? [`trips/${tripId}`, `trips/${tripId}/expenses`] : [], () => {
+    void load();
+  });
+
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
     try {
@@ -107,6 +115,10 @@ export default function AllExpensesScreen() {
 
   const currentUserId = currentUser?.uid ?? '';
   const currency = trip?.currency || 'PHP';
+  const isClosed = !!trip?.closedAt;
+  const notStarted = !!trip && !canRecordMoney(trip, todayKey());
+  const canAddExpense = !!trip && !isClosed && !notStarted;
+  const canEditExpense = !!trip && !isClosed;
 
   /** Only the categories this trip actually used, so the row stays short. */
   const categoryFilters: FilterOption[] = useMemo(
@@ -127,8 +139,11 @@ export default function AllExpensesScreen() {
         .filter((member) =>
           expenses.some((row) => Object.keys(row.paidBy ?? {}).includes(member.id)),
         )
-        .map((member) => ({ value: member.id, label: member.fullname.split(' ')[0] })),
-    [members, expenses],
+        .map((member) => ({
+          value: member.id,
+          label: member.id === currentUser?.uid ? 'Me' : member.fullname.split(' ')[0],
+        })),
+    [members, expenses, currentUser?.uid],
   );
 
   /** Everyone who shares at least one expense. */
@@ -187,12 +202,14 @@ export default function AllExpensesScreen() {
     if (!pendingDelete || !tripId || deleting) return;
 
     setDeleting(true);
+    setDeleteError('');
     try {
       await deleteExpense(tripId, pendingDelete.id);
       setExpenses((previous) => previous.filter((entry) => entry.id !== pendingDelete.id));
       setPendingDelete(null);
-    } catch (err) {
+    } catch (err: any) {
       console.error('Failed to delete expense:', err);
+      setDeleteError(err?.message || 'Could not delete that expense. Please try again.');
     } finally {
       setDeleting(false);
     }
@@ -200,18 +217,15 @@ export default function AllExpensesScreen() {
 
   return (
     <View style={styles.flex}>
-      <View style={styles.header}>
-        <View style={styles.backWrapper}>
-          <BackButton onPress={() => router.back()} />
-        </View>
-        <Text style={styles.headerTitle}>All expenses</Text>
-        {!!trip && (
-          <Text style={styles.headerSub} numberOfLines={1}>
-            {shortName(trip.name)} · {visible.length} {visible.length === 1 ? 'entry' : 'entries'} ·{' '}
-            {formatMoney(total, currency)}
-          </Text>
-        )}
-      </View>
+      <ScreenHeader
+        title="All expenses"
+        subtitle={
+          trip
+            ? `${shortName(trip.name)} · ${visible.length} ${visible.length === 1 ? 'entry' : 'entries'} · ${formatMoney(total, currency)}`
+            : undefined
+        }
+        onBack={goBack}
+      />
 
       <ScrollView
         contentContainerStyle={styles.scrollContent}
@@ -227,9 +241,15 @@ export default function AllExpensesScreen() {
             <EmptyState
               icon={Receipt}
               title="No expenses yet"
-              message="Once someone adds an expense, it shows up here in full."
-              actionLabel="Add expense"
-              onAction={() => setFormOpen(true)}
+              message={
+                isClosed
+                  ? 'This trip is closed, so no new expenses can be added.'
+                  : notStarted
+                    ? `Expenses open when this trip starts on ${formatDay(trip?.startDate ?? '')}.`
+                    : 'Once someone adds an expense, it shows up here in full.'
+              }
+              actionLabel={canAddExpense ? 'Add expense' : undefined}
+              onAction={canAddExpense ? () => setFormOpen(true) : undefined}
             />
           ) : (
             <>
@@ -331,7 +351,7 @@ export default function AllExpensesScreen() {
                     members={members}
                     currency={currency}
                     currentUserId={currentUserId}
-                    canChange={() => true}
+                    canChange={() => canEditExpense}
                     // Grouping by day only reads right when the list is in date order.
                     grouped={sort === 'newest' || sort === 'oldest'}
                     onPress={(expense) => setDetailId(expense.id)}
@@ -368,7 +388,7 @@ export default function AllExpensesScreen() {
 
       {/* Adding here saves straight into this trip, so the page can be used on
           its own without hopping back to the trip screen. */}
-      {!loading && !error && (
+      {!loading && !error && canAddExpense && (
         <Pressable
           style={styles.fab}
           onPress={() => setFormOpen(true)}
@@ -409,11 +429,22 @@ export default function AllExpensesScreen() {
         members={members}
         currency={currency}
         currentUserId={currentUserId}
-        onEdit={(expense) => {
-          setEditingExpense(expense);
-          setFormOpen(true);
-        }}
-        onDelete={(id, title) => setPendingDelete({ id, title })}
+        onEdit={
+          canEditExpense
+            ? (expense) => {
+                setEditingExpense(expense);
+                setFormOpen(true);
+              }
+            : undefined
+        }
+        onDelete={
+          canEditExpense
+            ? (id, title) => {
+                setDeleteError('');
+                setPendingDelete({ id, title });
+              }
+            : undefined
+        }
       />
 
       <ConfirmSheet
@@ -426,9 +457,14 @@ export default function AllExpensesScreen() {
         busy={deleting}
         onConfirm={runDelete}
         onCancel={() => {
-          if (!deleting) setPendingDelete(null);
+          if (!deleting) {
+            setDeleteError('');
+            setPendingDelete(null);
+          }
         }}
-      />
+      >
+        {!!deleteError && <Text style={styles.errorText}>{deleteError}</Text>}
+      </ConfirmSheet>
     </View>
   );
 }

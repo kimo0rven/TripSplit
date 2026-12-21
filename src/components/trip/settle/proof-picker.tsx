@@ -1,7 +1,7 @@
 import { FieldLabel } from '@/components/ui/choice-chips';
 import { BrandColors, Spacing } from '@/constants/theme';
 import { pickImage, takePhoto } from '@/utils/imagePicker';
-import { Image } from 'expo-image';
+import SmartImage from '@/components/ui/smart-image';
 import { Camera, Images, Trash2 } from 'lucide-react-native';
 import { Pressable, ScrollView, Text, View } from 'react-native';
 import { themedStyles } from '@/constants/themed-styles';
@@ -40,11 +40,11 @@ export function ProofPicker({ uris, onChange, onError }: ProofPickerProps) {
     <View style={styles.group}>
       <FieldLabel>Proof of payment (optional)</FieldLabel>
       {uris.length > 0 && (
-        <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.stripScroll}>
           <View style={styles.strip}>
             {uris.map((uri, index) => (
               <View key={uri + index} style={styles.item}>
-                <Image source={{ uri }} style={styles.image} contentFit="cover" />
+                <SmartImage uri={uri} style={styles.image} contentFit="cover" />
                 <Pressable
                   style={styles.remove}
                   onPress={() => onChange(uris.filter((_, i) => i !== index))}
@@ -73,6 +73,7 @@ export function ProofPicker({ uris, onChange, onError }: ProofPickerProps) {
 
 const styles = themedStyles(() => ({
   group: { gap: Spacing.two },
+  stripScroll: { flexGrow: 0, flexShrink: 0 },
   strip: { flexDirection: 'row', gap: Spacing.two },
   item: { width: 96, height: 96 },
   image: {

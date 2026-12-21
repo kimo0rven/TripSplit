@@ -1,7 +1,9 @@
-import BackButton from '@/components/Button/back-button';
+import ScreenHeader from '@/components/ui/screen-header';
+import { useSafeBack } from '@/hooks/use-safe-back';
 import ErrorState from '@/components/ui/error-state';
 import ListSkeleton from '@/components/ui/list-skeleton';
 import ExportButtons from '@/components/trip/export-buttons';
+import RecapStorySheet from '@/components/trip/recap-story-sheet';
 import TripRecap from '@/components/trip/trip-recap';
 import { BrandColors, MaxContentWidth, Spacing } from '@/constants/theme';
 import { fetchExpenses } from '@/services/Firebase/expenseService';
@@ -11,9 +13,10 @@ import { fetchTrip } from '@/services/Firebase/tripService';
 import { Expense, ItineraryItem, Settlement } from '@/types/expenses';
 import { Trip, TripMember } from '@/types/trips';
 import { shortName } from '@/utils/format';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useLocalSearchParams } from 'expo-router';
+import { Share2, Sparkles } from 'lucide-react-native';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ScrollView, RefreshControl, Text, View } from 'react-native';
+import { Pressable, ScrollView, RefreshControl, Text, View } from 'react-native';
 import { themedStyles } from '@/constants/themed-styles';
 
 /**
@@ -23,8 +26,8 @@ import { themedStyles } from '@/constants/themed-styles';
  * top to bottom, instead of sitting buried under the expense list.
  */
 export default function TripRecapScreen() {
-  const router = useRouter();
   const { tripId } = useLocalSearchParams<{ tripId: string }>();
+  const goBack = useSafeBack(tripId ? `/trips/${tripId}` : '/dashboard');
 
   const [trip, setTrip] = useState<Trip | null>(null);
   const [expenses, setExpenses] = useState<Expense[]>([]);
@@ -33,6 +36,7 @@ export default function TripRecapScreen() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState('');
+  const [storyOpen, setStoryOpen] = useState(false);
 
   const load = useCallback(async () => {
     if (!tripId) {
@@ -76,20 +80,28 @@ export default function TripRecapScreen() {
 
   const members: TripMember[] = useMemo(() => Object.values(trip?.members ?? {}), [trip]);
   const currency = trip?.currency || 'PHP';
+  const hasRecapContent = expenses.length > 0 || itinerary.length > 0;
 
   return (
     <View style={styles.flex}>
-      <View style={styles.header}>
-        <View style={styles.backWrapper}>
-          <BackButton onPress={() => router.back()} />
-        </View>
-        <Text style={styles.headerTitle}>Trip recap</Text>
-        {!!trip && (
-          <Text style={styles.headerSub} numberOfLines={1}>
-            {shortName(trip.name)}
-          </Text>
-        )}
-      </View>
+      <ScreenHeader
+        title="Trip recap"
+        subtitle={trip ? shortName(trip.name) : undefined}
+        onBack={goBack}
+        right={
+          trip && hasRecapContent ? (
+            <Pressable
+              onPress={() => setStoryOpen(true)}
+              hitSlop={8}
+              style={({ pressed }) => [styles.headerShare, pressed && styles.pressed]}
+              accessibilityRole="button"
+              accessibilityLabel="Share story image"
+            >
+              <Share2 size={18} color={BrandColors.primary} />
+            </Pressable>
+          ) : undefined
+        }
+      />
 
       <ScrollView
         contentContainerStyle={styles.scrollContent}
@@ -103,6 +115,25 @@ export default function TripRecapScreen() {
             <ErrorState message={error} onRetry={load} />
           ) : trip ? (
             <>
+              {hasRecapContent && (
+                <Pressable
+                  style={({ pressed }) => [styles.storyCta, pressed && styles.pressed]}
+                  onPress={() => setStoryOpen(true)}
+                  accessibilityRole="button"
+                >
+                  <View style={styles.storyCtaIcon}>
+                    <Sparkles size={18} color={BrandColors.base50} />
+                  </View>
+                  <View style={styles.storyCtaText}>
+                    <Text style={styles.storyCtaTitle}>Share recap image</Text>
+                    <Text style={styles.storyCtaHint}>
+                      Turn your trip into a shareable card
+                    </Text>
+                  </View>
+                  <Share2 size={16} color={BrandColors.onBrand} />
+                </Pressable>
+              )}
+
               <TripRecap
                 trip={trip}
                 members={members}
@@ -119,6 +150,19 @@ export default function TripRecapScreen() {
           ) : null}
         </View>
       </ScrollView>
+
+      {trip && hasRecapContent && (
+        <RecapStorySheet
+          visible={storyOpen}
+          onClose={() => setStoryOpen(false)}
+          trip={trip}
+          members={members}
+          expenses={expenses}
+          settlements={settlements}
+          itinerary={itinerary}
+          currency={currency}
+        />
+      )}
     </View>
   );
 }
@@ -161,5 +205,49 @@ const styles = themedStyles(() => ({
     width: '100%',
     maxWidth: MaxContentWidth,
     alignSelf: 'center',
+  },
+  headerShare: {
+    width: 38,
+    height: 38,
+    borderRadius: 19,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: BrandColors.surfaceAlt,
+    borderWidth: 1,
+    borderColor: BrandColors.border,
+  },
+  storyCta: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.three,
+    backgroundColor: BrandColors.base50,
+    borderRadius: 18,
+    padding: Spacing.three,
+  },
+  storyCtaIcon: {
+    width: 38,
+    height: 38,
+    borderRadius: 12,
+    backgroundColor: BrandColors.onBrand,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  storyCtaText: {
+    flex: 1,
+    gap: 2,
+  },
+  storyCtaTitle: {
+    fontFamily: 'PlusJakartaSans-ExtraBold',
+    fontSize: 15,
+    color: BrandColors.onBrand,
+  },
+  storyCtaHint: {
+    fontFamily: 'PlusJakartaSans-Medium',
+    fontSize: 12,
+    color: BrandColors.onBrand,
+    opacity: 0.85,
+  },
+  pressed: {
+    opacity: 0.8,
   },
 }));

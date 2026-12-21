@@ -1,4 +1,4 @@
-import { newId, readPath, removeAt, writeAt, writeUpdates } from '@/services/offline/offlineStore';
+import { newId, readPath, writeAt, writeUpdates } from '@/services/offline/offlineStore';
 import { EditContext, buildEntry, serializeEntry, diffExpense, historyOf } from '@/utils/editLog';
 import { EditLogEntry, Expense, ExpenseItem, SplitDetail, SplitMode } from '@/types/expenses';
 import { myName, notify, notifyMany, tripLabel } from '@/services/notifications/inbox';
@@ -6,24 +6,44 @@ import { formatMoney, parseAmount, todayKey, toAmount } from '@/utils/money';
 import { assertTripOpen, assertTripStarted, trashEntry } from '@/services/Firebase/tripGuard';
 import type { OriginalAmount } from '@/utils/foreignAmount';
 
+const totalRefreshInFlight = new Map<string, Promise<void>>();
+const totalRefreshDirty = new Set<string>();
+
 /**
  * Keeps `trips/{tripId}/totalSpent` in step so the trips list can show a
- * total without loading every expense. Called after each change.
+ * total without loading every expense. Serialized per trip so rapid edits
+ * never overwrite the total with an older calculation.
  */
 export const refreshTripTotal = async (tripId: string): Promise<void> => {
-  try {
-    const data = (await readPath(`trips/${tripId}/expenses`)) as Record<
-      string,
-      { amount?: number }
-    > | null;
-    const total =
-      Object.values(data ?? {}).reduce((sum, expense) => sum + parseAmount(expense?.amount), 0) /
-      100;
-    await writeUpdates({ [`trips/${tripId}/totalSpent`]: Math.round(total * 100) / 100 });
-  } catch (error) {
-    // A stale total on the trips list is harmless; never block a save for it.
-    console.error('Failed to refresh the trip total:', error);
+  if (!tripId) return;
+  if (totalRefreshInFlight.has(tripId)) {
+    totalRefreshDirty.add(tripId);
+    return totalRefreshInFlight.get(tripId);
   }
+
+  const run = (async () => {
+    try {
+      do {
+        totalRefreshDirty.delete(tripId);
+        const data = (await readPath(`trips/${tripId}/expenses`, {
+          backgroundRefresh: false,
+        })) as Record<string, { amount?: number }> | null;
+        const total =
+          Object.values(data ?? {}).reduce((sum, expense) => sum + parseAmount(expense?.amount), 0) /
+          100;
+        await writeUpdates({ [`trips/${tripId}/totalSpent`]: Math.round(total * 100) / 100 });
+      } while (totalRefreshDirty.has(tripId));
+    } catch (error) {
+      // A stale total on the trips list is harmless; never block a save for it.
+      console.error('Failed to refresh the trip total:', error);
+    } finally {
+      totalRefreshInFlight.delete(tripId);
+      totalRefreshDirty.delete(tripId);
+    }
+  })();
+
+  totalRefreshInFlight.set(tripId, run);
+  return run;
 };
 
 export interface ExpenseInput {
@@ -123,8 +143,10 @@ export const createExpense = async (
   };
 
   await writeAt(`trips/${tripId}/expenses/${expense.id}`, expense);
-  await refreshTripTotal(tripId);
-  await announceExpense(tripId, expense, !!fixedId?.startsWith('rec-'));
+  // Refresh the cached trip total and notify participants in the background so
+  // slow network/push calls never stall the Save button after the expense is saved.
+  void refreshTripTotal(tripId);
+  void announceExpense(tripId, expense, !!fixedId?.startsWith('rec-'));
   return expense;
 };
 
@@ -253,16 +275,22 @@ export const updateExpense = async (
     throw err;
   });
 
-  await refreshTripTotal(tripId);
+  void refreshTripTotal(tripId);
   if (entry) {
-    const { name } = await tripLabel(tripId);
-    await notifyMany(
-      Object.keys(shares).concat(Object.keys(audit?.before.shares ?? {})),
-      'expenseChanges',
-      'Expense edited',
-      myName() + ' changed ' + title + ' in ' + name + '.',
-      { tripId },
-    );
+    void (async () => {
+      try {
+        const { name } = await tripLabel(tripId);
+        await notifyMany(
+          Object.keys(shares).concat(Object.keys(audit?.before.shares ?? {})),
+          'expenseChanges',
+          'Expense edited',
+          myName() + ' changed ' + title + ' in ' + name + '.',
+          { tripId },
+        );
+      } catch (error) {
+        console.warn('Could not announce the expense edit:', error);
+      }
+    })();
   }
   return entry;
 };
@@ -309,20 +337,28 @@ export const fetchExpenses = async (
 export const deleteExpense = async (tripId: string, expenseId: string): Promise<void> => {
   if (!tripId || !expenseId) throw new Error('No expense was selected.');
   await assertTripOpen(tripId);
-  const doomed = (await readPath(`trips/${tripId}/expenses/${expenseId}`)) as Expense | null;
+  const all = (await readPath(`trips/${tripId}/expenses`)) as Record<string, Expense> | null;
+  const raw = all?.[expenseId];
+  const doomed = raw ? ({ ...raw, id: raw.id || expenseId } as Expense) : null;
   await writeUpdates({
     [`trips/${tripId}/expenses/${expenseId}`]: null,
     ...(doomed ? { [`trips/${tripId}/trash/${expenseId}`]: trashEntry('expense', doomed) } : {}),
   });
-  await refreshTripTotal(tripId);
+  void refreshTripTotal(tripId);
   if (doomed) {
-    const { name } = await tripLabel(tripId);
-    await notifyMany(
-      Object.keys(doomed.shares ?? {}),
-      'expenseChanges',
-      'Expense deleted',
-      myName() + ' deleted ' + doomed.title + ' from ' + name + '.',
-      { tripId },
-    );
+    void (async () => {
+      try {
+        const { name } = await tripLabel(tripId);
+        await notifyMany(
+          Object.keys(doomed.shares ?? {}),
+          'expenseChanges',
+          'Expense deleted',
+          myName() + ' deleted ' + doomed.title + ' from ' + name + '.',
+          { tripId },
+        );
+      } catch (error) {
+        console.warn('Could not announce the expense deletion:', error);
+      }
+    })();
   }
 };

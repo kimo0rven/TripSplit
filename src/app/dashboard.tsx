@@ -26,6 +26,7 @@ import { BrandColors, MaxContentWidth, Spacing } from '@/constants/theme';
 import { useActiveTrip } from '@/hooks/use-active-trip';
 import { useTripDetails } from '@/hooks/use-trip-details';
 import { useAuth } from '@/services/Firebase/useAuth';
+import { prefetchRates } from '@/services/currency/rates';
 import { pickImage, takePhoto } from '@/utils/imagePicker';
 import { Expense } from '@/types/expenses';
 import { computeTripTotals, simplifyDebts } from '@/utils/balance';
@@ -35,8 +36,9 @@ import { canRecordMoney } from '@/utils/tripList';
 import { useRouter } from 'expo-router';
 import { Bell, Settings } from 'lucide-react-native';
 import { useUnreadCount } from '@/services/notifications/useUnreadCount';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { RefreshControl, ScrollView, Text, TouchableOpacity, View } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { themedStyles } from '@/constants/themed-styles';
 
 /** What the receipt button is asking, when it is asking anything. */
@@ -46,6 +48,7 @@ export default function DashboardScreen() {
   const { currentUser } = useAuth();
   const router = useRouter();
   const unread = useUnreadCount();
+  const insets = useSafeAreaInsets();
 
   const userId = currentUser?.uid ?? '';
   const {
@@ -83,6 +86,14 @@ export default function DashboardScreen() {
   /** The expense waiting on a yes/no before it is removed. */
   const [pendingDelete, setPendingDelete] = useState<{ id: string; title: string } | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const handoffTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(
+    () => () => {
+      if (handoffTimer.current) clearTimeout(handoffTimer.current);
+    },
+    [],
+  );
 
   const userName = currentUser?.displayName || 'User';
 
@@ -95,6 +106,20 @@ export default function DashboardScreen() {
   }, [trip]);
 
   const currency = trip?.currency || activeTrip?.currency || 'PHP';
+
+  // Warm the local exchange-rate cache for the active trip (and recent trips)
+  // while online so foreign-currency expenses convert seamlessly offline.
+  const prefetchKey = useMemo(
+    () =>
+      Array.from(
+        new Set([currency, ...trips.slice(0, 3).map((item) => item.currency)].filter(Boolean)),
+      ).join(','),
+    [currency, trips],
+  );
+  useEffect(() => {
+    if (!prefetchKey) return;
+    prefetchRates(prefetchKey.split(','));
+  }, [prefetchKey]);
 
   const totals = useMemo(() => {
     const ids = members.map((member) => member.id);
@@ -120,9 +145,17 @@ export default function DashboardScreen() {
       setBudget(null);
       return;
     }
+    let active = true;
     fetchTripBudget(activeTrip.id)
-      .then((result) => setBudget(result?.amount ?? null))
-      .catch(() => setBudget(null));
+      .then((result) => {
+        if (active) setBudget(result?.amount ?? null);
+      })
+      .catch(() => {
+        if (active) setBudget(null);
+      });
+    return () => {
+      active = false;
+    };
   }, [activeTrip?.id]);
 
   const onRefresh = async () => {
@@ -135,15 +168,17 @@ export default function DashboardScreen() {
   };
 
   const respond = async (payment: (typeof settlements)[number], accept: boolean) => {
-    if (!activeTrip) return;
+    if (!activeTrip) return false;
     try {
       const result = await respondToSettlement(activeTrip.id, payment.id, userId, accept);
       setSettlements((previous) =>
         previous.map((item) => (item.id === payment.id ? { ...item, ...result } : item)),
       );
+      return true;
     } catch (err) {
       console.error('Failed to answer the payment:', err);
       setNoTripNotice('Could not update that payment. Please try again.');
+      return false;
     }
   };
 
@@ -161,7 +196,7 @@ export default function DashboardScreen() {
   const requireStarted = (): boolean => {
     if (!trip || canRecordMoney(trip, todayKey())) return true;
     setNoTripNotice(
-      `${trip.name} starts on ${formatDay(trip.startDate ?? '')}. Expenses and payments open then; the trip owner can allow them earlier in trip settings.`,
+      `${trip.name} starts on ${formatDay(trip.startDate ?? '')}. Expenses and payments open then; the trip host can allow them earlier in trip settings.`,
     );
     return false;
   };
@@ -235,9 +270,14 @@ export default function DashboardScreen() {
       }
 
       if (result.asset?.uri) {
+        const uri = result.asset.uri;
         setReceiptStep(null);
-        setPendingReceipt(result.asset.uri);
-        setExpenseFormOpen(true);
+        setPendingReceipt(uri);
+        if (handoffTimer.current) clearTimeout(handoffTimer.current);
+        handoffTimer.current = setTimeout(() => {
+          handoffTimer.current = null;
+          setExpenseFormOpen(true);
+        }, 220);
       }
     } catch (err) {
       console.error('Failed to get a receipt photo:', err);
@@ -289,7 +329,7 @@ export default function DashboardScreen() {
         showsVerticalScrollIndicator={false}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
       >
-        <View style={styles.container}>
+        <View style={[styles.container, { paddingTop: Math.max(insets.top + Spacing.three, 56) }]}>
           <View style={styles.header}>
             {/* The date and the two icon buttons share one line, so the top of
                 the screen reads as a single row. */}

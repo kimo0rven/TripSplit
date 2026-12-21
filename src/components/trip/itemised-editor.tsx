@@ -2,7 +2,7 @@ import InlineInput from '@/components/trip/inline-input';
 import ParticipantPicker from '@/components/trip/participant-picker';
 import { HelperText } from '@/components/ui/card';
 import { FieldLabel } from '@/components/ui/choice-chips';
-import { BrandColors, Spacing } from '@/constants/theme';
+import { BrandColors, isDarkTheme, Spacing } from '@/constants/theme';
 import { TripMember } from '@/types/trips';
 import { formatMoney } from '@/utils/money';
 import { Plus, X } from 'lucide-react-native';
@@ -46,47 +46,51 @@ export default function ItemisedEditor({
   return (
     <View style={styles.group}>
       <FieldLabel>Items</FieldLabel>
-      {items.map((item) => (
-        <View key={item.id} style={styles.itemCard}>
-          <View style={styles.itemTop}>
-            <View style={styles.itemName}>
-              <InlineInput
-                value={item.name}
-                placeholder="Item name"
-                text
-                onChangeText={(text) => updateItem(item.id, { name: text })}
-              />
+      {items.map((item) => {
+        const isMine = Boolean(currentUserId && item.sharedBy.includes(currentUserId));
+        return (
+          <View key={item.id} style={[styles.itemCard, isMine && styles.myItemCard]}>
+            {isMine && <View style={styles.myAccent} pointerEvents="none" />}
+            <View style={styles.itemTop}>
+              <View style={styles.itemName}>
+                <InlineInput
+                  value={item.name}
+                  placeholder="Item name"
+                  text
+                  onChangeText={(text) => updateItem(item.id, { name: text })}
+                />
+              </View>
+              <View style={styles.payerInput}>
+                <Text style={styles.payerCurrency}>{currency}</Text>
+                <InlineInput
+                  value={item.amount}
+                  placeholder="0.00"
+                  onChangeText={(text) => updateItem(item.id, { amount: text })}
+                />
+              </View>
+              <Pressable
+                onPress={() => setItems((previous) => previous.filter((i) => i.id !== item.id))}
+                hitSlop={8}
+                accessibilityLabel="Remove item"
+              >
+                <X size={18} color={BrandColors.secondary} />
+              </Pressable>
             </View>
-            <View style={styles.payerInput}>
-              <Text style={styles.payerCurrency}>{currency}</Text>
-              <InlineInput
-                value={item.amount}
-                placeholder="0.00"
-                onChangeText={(text) => updateItem(item.id, { amount: text })}
-              />
-            </View>
-            <Pressable
-              onPress={() => setItems((previous) => previous.filter((i) => i.id !== item.id))}
-              hitSlop={8}
-              accessibilityLabel="Remove item"
-            >
-              <X size={18} color={BrandColors.secondary} />
-            </Pressable>
+            <ParticipantPicker
+              members={members}
+              selectedIds={item.sharedBy}
+              onToggle={(memberId) =>
+                updateItem(item.id, {
+                  sharedBy: item.sharedBy.includes(memberId)
+                    ? item.sharedBy.filter((id) => id !== memberId)
+                    : [...item.sharedBy, memberId],
+                })
+              }
+              currentUserId={currentUserId}
+            />
           </View>
-          <ParticipantPicker
-            members={members}
-            selectedIds={item.sharedBy}
-            onToggle={(memberId) =>
-              updateItem(item.id, {
-                sharedBy: item.sharedBy.includes(memberId)
-                  ? item.sharedBy.filter((id) => id !== memberId)
-                  : [...item.sharedBy, memberId],
-              })
-            }
-            currentUserId={currentUserId}
-          />
-        </View>
-      ))}
+        );
+      })}
       <Pressable
         style={styles.splitEvenPayers}
         onPress={() =>
@@ -118,11 +122,25 @@ const styles = themedStyles(() => ({
     gap: Spacing.two,
   },
   itemCard: {
+    position: 'relative',
+    overflow: 'hidden',
     gap: Spacing.two,
     borderWidth: 1,
     borderColor: BrandColors.border,
     borderRadius: 14,
     padding: Spacing.two,
+  },
+  myItemCard: {
+    backgroundColor: isDarkTheme() ? 'rgba(254, 187, 27, 0.07)' : 'rgba(254, 187, 27, 0.10)',
+    paddingLeft: Spacing.two + 4,
+  },
+  myAccent: {
+    position: 'absolute',
+    left: 0,
+    top: 0,
+    bottom: 0,
+    width: 3.5,
+    backgroundColor: BrandColors.base50,
   },
   itemTop: { flexDirection: 'row', alignItems: 'center', gap: Spacing.two },
   itemName: {

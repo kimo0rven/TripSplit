@@ -43,11 +43,12 @@ export const toMinutes = (time?: string): number | null => {
   return hours * 60 + minutes;
 };
 
-/** The number of whole days from one day key to another. */
-const daysBetween = (from: string, to: string): number => {
+/** The number of whole days from one day key to another, or null on invalid keys. */
+const daysBetween = (from: string, to: string): number | null => {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to)) return null;
   const [fy, fm, fd] = from.split('-').map(Number);
   const [ty, tm, td] = to.split('-').map(Number);
-  if (!fy || !fm || !fd || !ty || !tm || !td) return 0;
+  if (!fy || !fm || !fd || !ty || !tm || !td) return null;
 
   // Midday avoids the hour a daylight-saving change can skip or repeat.
   const a = Date.UTC(fy, fm - 1, fd, 12);
@@ -63,6 +64,7 @@ const daysBetween = (from: string, to: string): number => {
  */
 export const planTiming = <T extends PlannedThing>(item: T, now: Date = new Date()): PlanTiming => {
   const dayOffset = daysBetween(localDayKey(now), item.day);
+  if (dayOffset === null) return { state: 'past' };
   const startMinutes = toMinutes(item.time);
   const endMinutes = toMinutes(item.endTime);
   const nowMinutes = now.getHours() * 60 + now.getMinutes();

@@ -1,4 +1,5 @@
 import BottomSheet from '@/components/ui/bottom-sheet';
+import PhotoViewerSheet from '@/components/ui/photo-viewer-sheet';
 import MemberFaces from '@/components/ui/member-faces';
 import NextPlanCard from '@/components/trip/next-plan-card';
 import { Card, SectionTitle } from '@/components/ui/card';
@@ -19,11 +20,12 @@ import {
   Trash2,
   Users,
 } from 'lucide-react-native';
-import { Image } from 'expo-image';
+import SmartImage from '@/components/ui/smart-image';
+import { usePendingPhotosForItem } from '@/services/offline/photoQueue';
 import * as Linking from 'expo-linking';
 import { useRouter } from 'expo-router';
-import { useState } from 'react';
-import { Modal, Pressable, ScrollView, Text, View } from 'react-native';
+import { useEffect, useRef, useState } from 'react';
+import { Pressable, ScrollView, Text, View } from 'react-native';
 import { themedStyles } from '@/constants/themed-styles';
 
 /** Where the dot's centre sits, measured from the top of a row. */
@@ -61,7 +63,31 @@ export default function ItineraryTab({
   /** The plan whose card is being pressed, to dim the whole card. */
   const [pressedId, setPressedId] = useState('');
   const [viewerUri, setViewerUri] = useState<string | null>(null);
+  const handoffTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const open = items.find((item) => item.id === openId) ?? null;
+  const pendingPhotos = usePendingPhotosForItem('itinerary', open?.id);
+  const allPhotos = open
+    ? [
+        ...(open.photoUrls ?? []).map((uri) => ({ uri, queued: false })),
+        ...pendingPhotos.map((uri) => ({ uri, queued: true })),
+      ]
+    : [];
+
+  useEffect(
+    () => () => {
+      if (handoffTimer.current) clearTimeout(handoffTimer.current);
+    },
+    [],
+  );
+
+  const afterClose = (fn: () => void) => {
+    setOpenId(null);
+    if (handoffTimer.current) clearTimeout(handoffTimer.current);
+    handoffTimer.current = setTimeout(() => {
+      handoffTimer.current = null;
+      fn();
+    }, 220);
+  };
 
   // The soonest plan still ahead, shown above the list. Read once per render
   // rather than on a timer: coming back to the tab re-reads the clock, which
@@ -217,7 +243,24 @@ export default function ItineraryTab({
           ))}
         </View>
       )}
-      <BottomSheet visible={!!open} title="Plan details" onClose={() => setOpenId(null)}>
+      <BottomSheet
+        visible={!!open}
+        title="Plan details"
+        onClose={() => {
+          setViewerUri(null);
+          setOpenId(null);
+        }}
+        overlay={
+          <PhotoViewerSheet
+            uri={viewerUri}
+            uris={allPhotos.map((entry) => entry.uri)}
+            onSelect={setViewerUri}
+            title="Plan photo"
+            onClose={() => setViewerUri(null)}
+          />
+        }
+        onOverlayRequestClose={viewerUri ? () => setViewerUri(null) : undefined}
+      >
         {open && (
           <ScrollView
             contentContainerStyle={styles.detailBody}
@@ -289,13 +332,22 @@ export default function ItineraryTab({
               </>
             )}
 
-            {!!open.photoUrls?.length && (
+            {allPhotos.length > 0 && (
               <>
                 <Text style={styles.detailLabel}>Photos</Text>
                 <View style={styles.photoGrid}>
-                  {open.photoUrls.map((url) => (
-                    <Pressable key={url} onPress={() => setViewerUri(url)}>
-                      <Image source={{ uri: url }} style={styles.gridPhoto} contentFit="cover" />
+                  {allPhotos.map((entry) => (
+                    <Pressable
+                      key={entry.uri}
+                      style={styles.gridPhotoWrap}
+                      onPress={() => setViewerUri(entry.uri)}
+                    >
+                      <SmartImage uri={entry.uri} style={styles.gridPhoto} contentFit="cover" />
+                      {entry.queued && (
+                        <View style={styles.queuedPill}>
+                          <Text style={styles.queuedPillText}>Queued</Text>
+                        </View>
+                      )}
                     </Pressable>
                   ))}
                 </View>
@@ -307,16 +359,18 @@ export default function ItineraryTab({
             {!!open.history?.length && (
               <Pressable
                 style={styles.logLink}
-                onPress={() =>
+                onPress={() => {
+                  const target = open;
+                  setOpenId(null);
                   router.push({
                     pathname: '/edit-log',
                     params: {
-                      title: open.title,
-                      subtitle: formatDay(open.day),
-                      history: JSON.stringify(open.history),
+                      title: target.title,
+                      subtitle: formatDay(target.day),
+                      history: JSON.stringify(target.history),
                     },
-                  } as any)
-                }
+                  } as any);
+                }}
                 accessibilityRole="link"
                 accessibilityLabel="Open the edit log"
               >
@@ -332,8 +386,8 @@ export default function ItineraryTab({
               <Pressable
                 style={styles.editButton}
                 onPress={() => {
-                  setOpenId(null);
-                  onEdit?.(open);
+                  const target = open;
+                  afterClose(() => onEdit?.(target));
                 }}
               >
                 <Pencil size={14} color={BrandColors.onBrand} />
@@ -345,8 +399,8 @@ export default function ItineraryTab({
               <Pressable
                 style={styles.deleteButton}
                 onPress={() => {
-                  setOpenId(null);
-                  onDelete?.(open);
+                  const target = open;
+                  afterClose(() => onDelete?.(target));
                 }}
               >
                 <Trash2 size={14} color={BrandColors.error} />
@@ -356,19 +410,6 @@ export default function ItineraryTab({
           </ScrollView>
         )}
       </BottomSheet>
-
-      <Modal
-        visible={!!viewerUri}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setViewerUri(null)}
-      >
-        <Pressable style={styles.viewer} onPress={() => setViewerUri(null)}>
-          {viewerUri && (
-            <Image source={{ uri: viewerUri }} style={styles.viewerImage} contentFit="contain" />
-          )}
-        </Pressable>
-      </Modal>
     </View>
   );
 }
@@ -467,7 +508,24 @@ const styles = themedStyles(() => ({
     color: BrandColors.primary,
   },
   photoGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: Spacing.two },
+  gridPhotoWrap: { position: 'relative' },
   gridPhoto: { width: 100, height: 100, borderRadius: 10, backgroundColor: BrandColors.border },
+  queuedPill: {
+    position: 'absolute',
+    left: 4,
+    right: 4,
+    bottom: 4,
+    backgroundColor: 'rgba(0,0,0,0.74)',
+    borderRadius: 6,
+    paddingHorizontal: 5,
+    paddingVertical: 2,
+    alignItems: 'center',
+  },
+  queuedPillText: {
+    fontFamily: 'PlusJakartaSans-SemiBold',
+    fontSize: 9,
+    color: '#FFFFFF',
+  },
   editButton: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -501,13 +559,6 @@ const styles = themedStyles(() => ({
     paddingVertical: Spacing.three,
   },
   deleteText: { fontFamily: 'PlusJakartaSans-Bold', fontSize: 14, color: BrandColors.error },
-  viewer: {
-    flex: 1,
-    backgroundColor: 'rgba(0,0,0,0.92)',
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  viewerImage: { width: '100%', height: '100%' },
   itemCard: {
     flex: 1,
     marginBottom: Spacing.two,

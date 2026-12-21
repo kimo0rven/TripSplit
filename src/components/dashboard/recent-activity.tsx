@@ -1,6 +1,7 @@
 import { BrandColors, Spacing } from '@/constants/theme';
 import { fetchSettlements } from '@/services/Firebase/settlementService';
 import { fetchUserTrips } from '@/services/Firebase/tripService';
+import { countsTowardBalance } from '@/utils/balance';
 import { formatDay, formatMoney } from '@/utils/money';
 import { shortName } from '@/utils/format';
 import { useRouter } from 'expo-router';
@@ -17,6 +18,7 @@ interface Row {
   day: string;
   stamp: string;
   amount: string;
+  sent: boolean;
 }
 
 /** How many payments the dashboard lists before you have to go look. */
@@ -52,15 +54,26 @@ export default function RecentActivity({
           const settlements = await fetchSettlements(trip.id);
           const name = (id: string) => (trip.members?.[id]?.fullname ?? 'Someone').split(' ')[0];
 
-          return settlements.map<Row>((settlement) => ({
-            key: `${trip.id}-s-${settlement.id}`,
-            tripId: trip.id,
-            tripName: trip.name,
-            title: `${name(settlement.from)} paid ${name(settlement.to)}`,
-            day: settlement.settledOn,
-            stamp: settlement.createdAt ?? settlement.settledOn,
-            amount: formatMoney(settlement.amount, trip.currency),
-          }));
+          return settlements
+            .filter(
+              (settlement) =>
+                countsTowardBalance(settlement) &&
+                (settlement.from === userId || settlement.to === userId),
+            )
+            .map<Row>((settlement) => {
+              const sent = settlement.from === userId;
+              const other = name(sent ? settlement.to : settlement.from);
+              return {
+                key: `${trip.id}-s-${settlement.id}`,
+                tripId: trip.id,
+                tripName: trip.name,
+                title: sent ? `You paid ${other}` : `${other} paid you`,
+                day: settlement.settledOn,
+                stamp: settlement.createdAt ?? settlement.settledOn,
+                amount: `${sent ? '-' : '+'}${formatMoney(settlement.amount, trip.currency)}`,
+                sent,
+              };
+            });
         }),
       );
 
@@ -101,8 +114,11 @@ export default function RecentActivity({
           accessibilityRole="button"
           accessibilityLabel={`${item.title}, ${item.amount}, in ${item.tripName}`}
         >
-          <View style={styles.icon}>
-            <HandCoins size={16} color={BrandColors.success} />
+          <View style={[styles.icon, item.sent && styles.iconSent]}>
+            <HandCoins
+              size={16}
+              color={item.sent ? BrandColors.error : BrandColors.success}
+            />
           </View>
           <View style={styles.info}>
             <Text style={styles.name} numberOfLines={1}>
@@ -112,7 +128,7 @@ export default function RecentActivity({
               {formatDay(item.day)} · {shortName(item.tripName)}
             </Text>
           </View>
-          <Text style={styles.amount}>{item.amount}</Text>
+          <Text style={[styles.amount, item.sent && styles.amountSent]}>{item.amount}</Text>
         </Pressable>
       ))}
     </View>
@@ -155,8 +171,12 @@ const styles = themedStyles(() => ({
     justifyContent: 'center',
     backgroundColor: BrandColors.successBg,
   },
+  iconSent: {
+    backgroundColor: BrandColors.errorBg,
+  },
   info: { flex: 1 },
   name: { fontFamily: 'PlusJakartaSans-Bold', fontSize: 13, color: BrandColors.primary },
   meta: { fontFamily: 'PlusJakartaSans-Regular', fontSize: 11, color: BrandColors.secondary },
   amount: { fontFamily: 'PlusJakartaSans-Bold', fontSize: 13, color: BrandColors.success },
+  amountSent: { color: BrandColors.error },
 }));

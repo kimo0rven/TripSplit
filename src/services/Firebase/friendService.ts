@@ -50,12 +50,12 @@ export const saveMyProfileName = async (
 
   const current = ((await readPath(`users/${uid}`)) as Record<string, any> | null) ?? {};
 
-  const patch: Record<string, any> = {};
-  if (current.fullname !== name) patch.fullname = name;
-  if (email && current.email !== email) patch.email = email;
+  const updates: Record<string, unknown> = {};
+  if (current.fullname !== name) updates[`users/${uid}/fullname`] = name;
+  if (email && current.email !== email) updates[`users/${uid}/email`] = email;
 
-  if (Object.keys(patch).length === 0) return;
-  await writeUpdates({ [`users/${uid}`]: { ...current, ...patch } });
+  if (Object.keys(updates).length === 0) return;
+  await writeUpdates(updates);
 };
 
 export const fetchUserFriends = async (userId: string): Promise<FriendProfile[]> => {

@@ -19,7 +19,9 @@ export interface OriginalAmount {
 
 /** The trip-currency cents for an amount paid in another currency. */
 export const convertedCents = (foreignCents: number, rate: number): number =>
-  foreignCents > 0 && rate > 0 ? Math.round(foreignCents * rate) : 0;
+  Number.isFinite(foreignCents) && Number.isFinite(rate) && foreignCents > 0 && rate > 0
+    ? Math.round(foreignCents * rate)
+    : 0;
 
 /**
  * The rate from `from` to `to`, out of a table of how many units of each
@@ -32,7 +34,7 @@ export const rateBetween = (rates: Record<string, number> | null, to: string): n
 
 /** A rate as typed into its box: 56.2, 0.3871, 0.00631. */
 export const rateText = (rate: number): string => {
-  if (!(rate > 0)) return '';
+  if (!Number.isFinite(rate) || !(rate > 0)) return '';
   const digits = rate >= 100 ? 2 : rate >= 1 ? 4 : 6;
   return String(Number(rate.toFixed(digits)));
 };
@@ -50,7 +52,14 @@ export const readOriginal = (value: unknown): OriginalAmount | null => {
   const entry = value as Record<string, unknown>;
   const amount = Number(entry.amount);
   const rate = Number(entry.rate);
-  if (typeof entry.currency !== 'string' || !entry.currency || !(amount > 0) || !(rate > 0)) {
+  if (
+    typeof entry.currency !== 'string' ||
+    !entry.currency ||
+    !Number.isFinite(amount) ||
+    !Number.isFinite(rate) ||
+    !(amount > 0) ||
+    !(rate > 0)
+  ) {
     return null;
   }
   const paidBy =

@@ -1,4 +1,5 @@
-import BackButton from '@/components/Button/back-button';
+import ScreenHeader from '@/components/ui/screen-header';
+import { useSafeBack } from '@/hooks/use-safe-back';
 import ErrorState from '@/components/ui/error-state';
 import ListSkeleton from '@/components/ui/list-skeleton';
 import NavBar from '@/components/Navbar/Nav';
@@ -85,7 +86,7 @@ async function loadRaw(userId: string): Promise<RawStats> {
       const balances = computeBalances(memberIds, expenses, settlements);
       const names: Record<string, string> = {};
       Object.values(trip.members ?? {}).forEach((m) => (names[m.id] = m.fullname));
-      addDebts(debts, userId, trip.currency, names, simplifyDebts(balances));
+      addDebts(debts, userId, trip.currency, names, simplifyDebts(balances, settlements));
 
       return {
         id: trip.id,
@@ -168,6 +169,7 @@ function computeStats(raw: RawStats, userId: string, range: StatsRange): Profile
 /** A slide-up sheet with a summary of the signed-in user's trips and money. */
 export default function StatisticsPage({ userId }: StatisticsPageProps) {
   const router = useRouter();
+  const goBack = useSafeBack('/profile');
   const [raw, setRaw] = useState<RawStats | null>(null);
   const [range, setRange] = useState<StatsRange>('all');
   const [loading, setLoading] = useState(false);
@@ -209,12 +211,7 @@ export default function StatisticsPage({ userId }: StatisticsPageProps) {
 
   return (
     <>
-      <View style={styles.header}>
-        <View style={styles.backWrapper}>
-          <BackButton onPress={() => router.back()} />
-        </View>
-        <Text style={styles.headerTitle}>Statistics</Text>
-      </View>
+      <ScreenHeader title="Statistics" onBack={goBack} />
 
       <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
         <View style={styles.container}>

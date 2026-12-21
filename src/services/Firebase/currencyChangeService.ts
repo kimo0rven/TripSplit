@@ -2,6 +2,7 @@ import { auth } from '@/config/firebase';
 import { fetchExpenses, refreshTripTotal } from '@/services/Firebase/expenseService';
 import { fetchRecurring } from '@/services/Firebase/recurringService';
 import { fetchSettlements, fetchTripBudget } from '@/services/Firebase/settlementService';
+import { assertTripOpen } from '@/services/Firebase/tripGuard';
 import { myName, notifyMany } from '@/services/notifications/inbox';
 import { isConnected, newId, readPath, writeUpdates } from '@/services/offline/offlineStore';
 import { convertAmount, convertExpense } from '@/utils/currencyChange';
@@ -24,7 +25,8 @@ export const convertTripCurrency = async (
   if (!isConnected()) {
     throw new Error('Converting a trip’s currency needs a connection.');
   }
-  if (!(rate > 0)) throw new Error('Enter the exchange rate to convert at.');
+  if (!(Number.isFinite(rate) && rate > 0)) throw new Error('Enter the exchange rate to convert at.');
+  await assertTripOpen(tripId);
   const uid = auth.currentUser?.uid ?? '';
   const ownerId = (await readPath(`trips/${tripId}/createdBy`, { preferCache: false })) as string;
   if (ownerId !== uid) throw new Error('Only the trip owner can change its currency.');
@@ -32,8 +34,8 @@ export const convertTripCurrency = async (
   const [expenses, settlements, budget, recurring, memberMap] = await Promise.all([
     fetchExpenses(tripId, { preferCache: false }),
     fetchSettlements(tripId, { preferCache: false }),
-    fetchTripBudget(tripId),
-    fetchRecurring(tripId),
+    fetchTripBudget(tripId, { preferCache: false }),
+    fetchRecurring(tripId, { preferCache: false }),
     readPath(`trips/${tripId}/members`, { preferCache: false }) as Promise<Record<
       string,
       { fullname?: string }
@@ -80,7 +82,19 @@ export const convertTripCurrency = async (
   }
 
   recurring.forEach((item) => {
-    updates[`trips/${tripId}/recurring/${item.id}/amount`] = convertAmount(item.amount, rate);
+    const converted = convertExpense(
+      {
+        amount: item.amount,
+        paidBy: item.paidBy,
+        shares: item.shares,
+        splitMode: item.splitMode,
+      },
+      rate,
+      to,
+    );
+    updates[`trips/${tripId}/recurring/${item.id}/amount`] = converted.amount;
+    updates[`trips/${tripId}/recurring/${item.id}/paidBy`] = converted.paidBy;
+    updates[`trips/${tripId}/recurring/${item.id}/shares`] = converted.shares;
   });
 
   await writeUpdates(updates).catch((err) => {

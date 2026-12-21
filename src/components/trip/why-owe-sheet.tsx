@@ -1,3 +1,4 @@
+import ExpenseDetailSheet from '@/components/trip/expense-detail-sheet';
 import BottomSheet from '@/components/ui/bottom-sheet';
 import { HelperText } from '@/components/ui/card';
 import { BrandColors, Spacing } from '@/constants/theme';
@@ -6,7 +7,9 @@ import { TripMember } from '@/types/trips';
 import { countsTowardBalance } from '@/utils/balance';
 import { coverageFor } from '@/utils/coverage';
 import { formatDay, formatMoney } from '@/utils/money';
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ChevronRight } from 'lucide-react-native';
+import { useState } from 'react';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { themedStyles } from '@/constants/themed-styles';
 
 interface WhyOweSheetProps {
@@ -19,6 +22,9 @@ interface WhyOweSheetProps {
   members: TripMember[];
   currency: string;
   currentUserId: string;
+  /** Optional handlers forwarded to the stacked ExpenseDetailSheet. */
+  onEditExpense?: (expense: Expense) => void;
+  onDeleteExpense?: (id: string, title: string) => void;
 }
 
 /**
@@ -36,7 +42,10 @@ export default function WhyOweSheet({
   members,
   currency,
   currentUserId,
+  onEditExpense,
+  onDeleteExpense,
 }: WhyOweSheetProps) {
+  const [detailExpenseId, setDetailExpenseId] = useState<string | null>(null);
   const money = (value: number) => formatMoney(value, currency);
   const nameOf = (id: string) =>
     id === currentUserId
@@ -69,11 +78,46 @@ export default function WhyOweSheet({
     ...(received ? ([['Paid back to them by others', received]] as [string, number][]) : []),
   ];
 
+  const handleClose = () => {
+    setDetailExpenseId(null);
+    onClose();
+  };
+
+  const detailExpense =
+    debtorId && detailExpenseId ? (expenseOf(detailExpenseId) ?? null) : null;
+
   return (
     <BottomSheet
       visible={!!debtorId}
       title={`Why ${who.toLowerCase() === 'you' ? 'you owe' : `${who} owes`}`}
-      onClose={onClose}
+      onClose={handleClose}
+      overlay={
+        <ExpenseDetailSheet
+          nested
+          expense={detailExpense}
+          onClose={() => setDetailExpenseId(null)}
+          members={members}
+          currency={currency}
+          currentUserId={currentUserId}
+          onEdit={
+            onEditExpense
+              ? (target) => {
+                  handleClose();
+                  onEditExpense(target);
+                }
+              : undefined
+          }
+          onDelete={
+            onDeleteExpense
+              ? (id, title) => {
+                  handleClose();
+                  onDeleteExpense(id, title);
+                }
+              : undefined
+          }
+        />
+      }
+      onOverlayRequestClose={detailExpense ? () => setDetailExpenseId(null) : undefined}
     >
       <ScrollView contentContainerStyle={styles.body} showsVerticalScrollIndicator={false}>
         <View style={styles.card}>
@@ -106,8 +150,8 @@ export default function WhyOweSheet({
           open.map((item) => {
             const expense = expenseOf(item.expenseId);
             const part = item.covered < item.share - 0.004;
-            return (
-              <View key={item.expenseId} style={styles.row}>
+            const rowContent = (
+              <>
                 <View style={styles.rowText}>
                   <Text style={styles.rowTitle} numberOfLines={1}>
                     {item.title}
@@ -119,6 +163,22 @@ export default function WhyOweSheet({
                   </Text>
                 </View>
                 <Text style={styles.rowAmount}>{money(item.covered)}</Text>
+                {!!expense && <ChevronRight size={15} color={BrandColors.secondary} />}
+              </>
+            );
+            return expense ? (
+              <Pressable
+                key={item.expenseId}
+                style={({ pressed }) => [styles.row, pressed && styles.rowPressed]}
+                onPress={() => setDetailExpenseId(expense.id)}
+                accessibilityRole="button"
+                accessibilityLabel={`Open ${item.title}`}
+              >
+                {rowContent}
+              </Pressable>
+            ) : (
+              <View key={item.expenseId} style={styles.row}>
+                {rowContent}
               </View>
             );
           })
@@ -160,6 +220,7 @@ const styles = themedStyles(() => ({
     borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: BrandColors.border,
   },
+  rowPressed: { opacity: 0.72 },
   rowText: { flex: 1, gap: 2 },
   rowTitle: { fontFamily: 'PlusJakartaSans-Bold', fontSize: 14, color: BrandColors.primary },
   rowMeta: { fontFamily: 'PlusJakartaSans-Regular', fontSize: 12, color: BrandColors.secondary },

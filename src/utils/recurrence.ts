@@ -1,8 +1,12 @@
 import type { RepeatEvery } from '@/types/expenses';
 
 export const toDate = (key: string) => {
-  const [y, m, d] = key.split('-').map(Number);
-  return new Date(y, (m || 1) - 1, d || 1);
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec((key || '').trim());
+  if (!match) {
+    const now = new Date();
+    return new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  }
+  return new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
 };
 
 const toKey = (date: Date) =>
@@ -18,7 +22,9 @@ export const nextOccurrence = (key: string, every: RepeatEvery, anchorDay?: numb
   if (every === 'daily') date.setDate(date.getDate() + 1);
   else if (every === 'weekly') date.setDate(date.getDate() + 7);
   else {
-    const day = anchorDay ?? date.getDate();
+    const rawAnchor =
+      typeof anchorDay === 'number' && Number.isFinite(anchorDay) ? Math.floor(anchorDay) : date.getDate();
+    const day = Math.max(1, Math.min(31, rawAnchor));
     const target = new Date(date.getFullYear(), date.getMonth() + 1, 1);
     const last = new Date(target.getFullYear(), target.getMonth() + 1, 0).getDate();
     target.setDate(Math.min(day, last));

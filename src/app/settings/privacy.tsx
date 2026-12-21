@@ -1,6 +1,6 @@
 import BackButton from '@/components/Button/back-button';
+import { useSafeBack } from '@/hooks/use-safe-back';
 import { BrandColors, MaxContentWidth, Spacing } from '@/constants/theme';
-import { useRouter } from 'expo-router';
 import {
   Cloud,
   Eye,
@@ -63,12 +63,12 @@ function Block({ title, children }: { title: string; children: ReactNode }) {
 }
 
 export default function PrivacyScreen() {
-  const router = useRouter();
+  const goBack = useSafeBack('/settings');
 
   return (
     <SafeAreaView style={styles.flex} edges={['top']}>
       <View style={styles.header}>
-        <BackButton onPress={() => router.back()} />
+        <BackButton onPress={goBack} />
         <Text style={styles.headerTitle}>Privacy and your data</Text>
       </View>
 

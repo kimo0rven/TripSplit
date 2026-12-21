@@ -1,26 +1,33 @@
-import back from '@/assets/images/back-button.png';
-import { isDarkTheme, Spacing } from '@/constants/theme';
-import { Image, Pressable, View } from 'react-native';
+import { BrandColors, Spacing } from '@/constants/theme';
+import { ArrowLeft } from 'lucide-react-native';
+import { Pressable, View } from 'react-native';
 import { themedStyles } from '@/constants/themed-styles';
 
 export default function BackButton({ onPress }: { onPress: () => void }) {
   return (
-    <View>
-      <Pressable onPress={onPress} style={styles.button}>
-        <Image style={styles.image} source={back} />
-      </Pressable>
-    </View>
+    <Pressable
+      onPress={onPress}
+      style={({ pressed }) => [styles.button, pressed && styles.pressed]}
+      hitSlop={10}
+      accessibilityRole="button"
+      accessibilityLabel="Go back"
+    >
+      <View pointerEvents="none">
+        <ArrowLeft size={22} color={BrandColors.primary} strokeWidth={2.2} />
+      </View>
+    </Pressable>
   );
 }
 
 const styles = themedStyles(() => ({
   button: {
     padding: Spacing.two,
+    width: 44,
+    height: 44,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
-  image: {
-    width: 30,
-    height: 30,
-    // The arrow picture is dark; in dark mode it is drawn white instead.
-    ...(isDarkTheme() ? { tintColor: '#FFFFFF' } : null),
+  pressed: {
+    opacity: 0.65,
   },
 }));

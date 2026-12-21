@@ -76,22 +76,26 @@ export default function PayerSection({
 
       {multiplePayers ? (
         <View style={styles.payerList}>
-          {members.map((member) => (
-            <View key={member.id} style={styles.payerRow}>
-              <Avatar name={member.fullname} size={32} photoURL={member.photoURL} />
-              <Text style={styles.payerName} numberOfLines={1}>
-                {member.fullname}
-              </Text>
-              <View style={styles.payerInput}>
-                <Text style={styles.payerCurrency}>{currency}</Text>
-                <InlineInput
-                  value={payerAmounts[member.id] ?? ''}
-                  placeholder="0.00"
-                  onChangeText={(text) => onChangePayerAmount(member.id, text)}
-                />
+          {members.map((member) => {
+            const isMine = member.id === currentUserId;
+            return (
+              <View key={member.id} style={[styles.payerRow, isMine && styles.myPayerRow]}>
+                {isMine && <View style={styles.myAccent} pointerEvents="none" />}
+                <Avatar name={member.fullname} size={32} photoURL={member.photoURL} />
+                <Text style={styles.payerName} numberOfLines={1}>
+                  {isMine ? `${member.fullname} (you)` : member.fullname}
+                </Text>
+                <View style={styles.payerInput}>
+                  <Text style={styles.payerCurrency}>{currency}</Text>
+                  <InlineInput
+                    value={payerAmounts[member.id] ?? ''}
+                    placeholder="0.00"
+                    onChangeText={(text) => onChangePayerAmount(member.id, text)}
+                  />
+                </View>
               </View>
-            </View>
-          ))}
+            );
+          })}
           <Pressable style={styles.splitEvenPayers} onPress={onSplitEvenly}>
             <Users size={14} color={BrandColors.info} />
             <Text style={styles.splitEvenText}>Split the total evenly between everyone</Text>

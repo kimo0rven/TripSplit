@@ -1,4 +1,5 @@
 import BackButton from '@/components/Button/back-button';
+import { useSafeBack } from '@/hooks/use-safe-back';
 import { HelperText } from '@/components/ui/card';
 import {
   SettingsRow,
@@ -48,7 +49,7 @@ import {
   Wallet,
   LucideIcon,
 } from 'lucide-react-native';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AppState, Linking, Pressable, ScrollView, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { themedStyles } from '@/constants/themed-styles';
@@ -94,6 +95,7 @@ const ICONS: Partial<Record<NoticeType, LucideIcon>> = {
 export default function NotificationSettingsScreen() {
   const router = useRouter();
   const { currentUser } = useAuth();
+  const goBack = useSafeBack('/settings');
 
   const [prefs, setPrefs] = useState<NotificationPrefs>(DEFAULT_PREFS);
   const [delivery, setDelivery] = useState<DeliverySettings>(DEFAULT_DELIVERY);
@@ -103,6 +105,14 @@ export default function NotificationSettingsScreen() {
   const [testingPush, setTestingPush] = useState(false);
   const [notice, setNotice] = useState('');
   const [noticeTone, setNoticeTone] = useState<'success' | 'error'>('success');
+  const noticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(
+    () => () => {
+      if (noticeTimer.current) clearTimeout(noticeTimer.current);
+    },
+    [],
+  );
 
   useEffect(() => {
     if (!currentUser) return;
@@ -138,7 +148,11 @@ export default function NotificationSettingsScreen() {
   const flash = (message: string, tone: 'success' | 'error' = 'success', ms = 3000) => {
     setNoticeTone(tone);
     setNotice(message);
-    setTimeout(() => setNotice(''), ms);
+    if (noticeTimer.current) clearTimeout(noticeTimer.current);
+    noticeTimer.current = setTimeout(() => {
+      noticeTimer.current = null;
+      setNotice('');
+    }, ms);
   };
 
   const handleTestPush = async () => {
@@ -186,7 +200,14 @@ export default function NotificationSettingsScreen() {
     // Turning push on is also where the phone is asked for permission; a
     // refusal leaves the switch off rather than pretending pushes will arrive.
     if (patch.push === true) {
-      const result = await registerPushToken(currentUser.uid, { ask: true });
+      let result: PushPermission;
+      try {
+        result = await registerPushToken(currentUser.uid, { ask: true });
+      } catch (err) {
+        console.warn('Could not register push notifications:', err);
+        flash('Could not turn on push notifications right now.', 'error', 4000);
+        return;
+      }
       setOsPermission(result);
       if (result === 'blocked') {
         flash(
@@ -229,23 +250,29 @@ export default function NotificationSettingsScreen() {
 
   /** One switch to silence everything, or bring it all back. */
   const toggleAll = async () => {
+    if (!currentUser) return;
     const next = allOff;
     const types = Object.keys(NOTICE_LABELS) as NoticeType[];
+    const previous = prefs;
     setPrefs(Object.fromEntries(types.map((type) => [type, next])) as NotificationPrefs);
     try {
-      await Promise.all(types.map((type) => savePref(currentUser!.uid, type, next)));
+      await Promise.all(types.map((type) => savePref(currentUser.uid, type, next)));
       flash(next ? 'All notifications on.' : 'All notifications off.');
     } catch (err) {
       console.warn('Could not save the notification settings:', err);
-      flash('Could not save that setting.');
-      setPrefs(await fetchPrefs(currentUser!.uid));
+      flash('Could not save that setting.', 'error');
+      try {
+        setPrefs(await fetchPrefs(currentUser.uid));
+      } catch {
+        setPrefs(previous);
+      }
     }
   };
 
   return (
     <SafeAreaView style={styles.flex} edges={['top']}>
       <View style={styles.header}>
-        <BackButton onPress={() => router.back()} />
+        <BackButton onPress={goBack} />
         <Text style={styles.headerTitle}>Notifications</Text>
       </View>
 

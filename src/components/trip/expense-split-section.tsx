@@ -154,33 +154,37 @@ export default function ExpenseSplitSection({
           </Text>
           {members
             .filter((member) => participants.includes(member.id))
-            .map((member) => (
-              <View key={member.id} style={styles.splitRow}>
-                {/* The name and its money share one column, so a long name
-                              can never squeeze the input field into the number. */}
-                <View style={styles.splitLeft}>
-                  <Text style={styles.splitName} numberOfLines={1}>
-                    {member.fullname}
-                  </Text>
-                  <Text style={styles.splitShare} numberOfLines={1}>
-                    {splitMode === 'percentage'
-                      ? formatMoney((previewShares[member.id] ?? 0) / 100, currency)
-                      : `${percentOf(member.id)}% of the bill`}
-                    {splitEdited.length > 0 && !splitEdited.includes(member.id) ? ' · adjusts' : ''}
-                  </Text>
+            .map((member) => {
+              const isMine = Boolean(currentUserId && member.id === currentUserId);
+              return (
+                <View key={member.id} style={[styles.splitRow, isMine && styles.mySplitRow]}>
+                  {isMine && <View style={styles.myAccent} pointerEvents="none" />}
+                  {/* The name and its money share one column, so a long name
+                                can never squeeze the input field into the number. */}
+                  <View style={styles.splitLeft}>
+                    <Text style={styles.splitName} numberOfLines={1}>
+                      {isMine ? `${member.fullname} (you)` : member.fullname}
+                    </Text>
+                    <Text style={styles.splitShare} numberOfLines={1}>
+                      {splitMode === 'percentage'
+                        ? formatMoney((previewShares[member.id] ?? 0) / 100, currency)
+                        : `${percentOf(member.id)}% of the bill`}
+                      {splitEdited.length > 0 && !splitEdited.includes(member.id) ? ' · adjusts' : ''}
+                    </Text>
+                  </View>
+                  <View style={styles.splitInputWrap}>
+                    <InlineInput
+                      value={splitTexts[member.id] ?? splitText(splitValues[member.id] ?? 0)}
+                      placeholder="0"
+                      onChangeText={(text) => onChangeSplitValue(member.id, text)}
+                    />
+                    <Text style={styles.splitUnit}>
+                      {splitMode === 'percentage' ? '%' : currency}
+                    </Text>
+                  </View>
                 </View>
-                <View style={styles.splitInputWrap}>
-                  <InlineInput
-                    value={splitTexts[member.id] ?? splitText(splitValues[member.id] ?? 0)}
-                    placeholder="0"
-                    onChangeText={(text) => onChangeSplitValue(member.id, text)}
-                  />
-                  <Text style={styles.splitUnit}>
-                    {splitMode === 'percentage' ? '%' : currency}
-                  </Text>
-                </View>
-              </View>
-            ))}
+              );
+            })}
 
           <HelperText tone={off ? 'error' : 'success'}>{summary}</HelperText>
 

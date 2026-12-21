@@ -54,7 +54,7 @@ export function tripCountdown(
   const toStart = dayDiff(today, startDate);
   if (toStart === null) return null;
 
-  const lastDay = endDate || startDate;
+  const lastDay = endDate && endDate >= startDate ? endDate : startDate;
   const toEnd = dayDiff(today, lastDay) ?? 0;
 
   // Before it starts.
@@ -172,8 +172,8 @@ export function tripAwards(
   // The Fastest Settler: who cleared the most payments.
   const paidOut: Record<string, number> = {};
   settlements.forEach((settlement) => {
-    // Same rule as the balances: everything counts except a declined payment.
-    if (['declined', 'rejected'].includes(String(settlement.status))) return;
+    // Same rule as the balances: only confirmed/legacy payments count.
+    if (['pending', 'declined', 'rejected'].includes(String(settlement.status))) return;
     paidOut[settlement.from] = (paidOut[settlement.from] ?? 0) + settlement.amount;
   });
   const topSettler = Object.entries(paidOut).sort((a, b) => b[1] - a[1])[0];
@@ -225,20 +225,30 @@ export interface Guesses {
  * same as overshooting.
  */
 export function scoreGuesses(actual: number, guesses: Record<string, number>): Guesses {
+  const actualCents = Math.round(actual * 100);
   const list = Object.entries(guesses)
     .filter(([, guess]) => Number.isFinite(guess))
-    .map(([memberId, guess]) => ({
-      memberId,
-      guess,
-      distance: Math.abs(guess - actual),
-    }))
-    .sort((a, b) => a.distance - b.distance || b.guess - a.guess);
+    .map(([memberId, guess]) => {
+      const distCents = Math.abs(Math.round(guess * 100) - actualCents);
+      return {
+        memberId,
+        guess,
+        distance: distCents / 100,
+        distCents,
+      };
+    })
+    .sort((a, b) => a.distCents - b.distCents || b.guess - a.guess);
 
   const closest = list[0];
-  const winner =
-    closest && (list.length === 1 || closest.distance < list[1].distance) ? closest : null;
+  const winnerEntry =
+    closest && (list.length === 1 || closest.distCents < list[1].distCents) ? closest : null;
 
-  return { members: list.map((entry) => entry.memberId), actual, list, winner };
+  const publicList = list.map(({ memberId, guess, distance }) => ({ memberId, guess, distance }));
+  const winner = winnerEntry
+    ? { memberId: winnerEntry.memberId, guess: winnerEntry.guess, distance: winnerEntry.distance }
+    : null;
+
+  return { members: publicList.map((entry) => entry.memberId), actual, list: publicList, winner };
 }
 
 /* ------------------------------------------------------------------ */
@@ -276,6 +286,64 @@ export function lastPayerOf(expenses: Expense[]): string | undefined {
   )[0];
   if (!newest) return undefined;
   return Object.entries(newest.paidBy ?? {}).sort((a, b) => b[1] - a[1])[0]?.[0];
+}
+
+/* ------------------------------------------------------------------ */
+/* Wheel elimination state                                            */
+/* ------------------------------------------------------------------ */
+
+export interface WheelEliminationState {
+  /** Member IDs currently removed from the wheel, in elimination order. */
+  eliminatedIds: string[];
+  /** Prior snapshots of `eliminatedIds` so Undo reverses any step cleanly. */
+  history: string[][];
+}
+
+export const EMPTY_ELIMINATION: WheelEliminationState = {
+  eliminatedIds: [],
+  history: [],
+};
+
+/** Removes the chosen participant from the active wheel and records history for Undo. */
+export function eliminateFromWheel(
+  state: WheelEliminationState,
+  memberId: string,
+): WheelEliminationState {
+  if (!memberId || state.eliminatedIds.includes(memberId)) return state;
+  return {
+    eliminatedIds: [...state.eliminatedIds, memberId],
+    history: [...state.history, state.eliminatedIds],
+  };
+}
+
+/** Brings a single eliminated participant back onto the wheel. */
+export function restoreToWheel(
+  state: WheelEliminationState,
+  memberId: string,
+): WheelEliminationState {
+  if (!state.eliminatedIds.includes(memberId)) return state;
+  return {
+    eliminatedIds: state.eliminatedIds.filter((id) => id !== memberId),
+    history: [...state.history, state.eliminatedIds],
+  };
+}
+
+/** Steps back to the previous wheel lineup (reverses eliminate, restore, or reset). */
+export function undoWheelChange(state: WheelEliminationState): WheelEliminationState {
+  if (state.history.length === 0) return state;
+  return {
+    eliminatedIds: state.history[state.history.length - 1],
+    history: state.history.slice(0, -1),
+  };
+}
+
+/** Brings every eliminated participant back onto the wheel (can still be undone). */
+export function resetWheelEliminations(state: WheelEliminationState): WheelEliminationState {
+  if (state.eliminatedIds.length === 0) return state;
+  return {
+    eliminatedIds: [],
+    history: [...state.history, state.eliminatedIds],
+  };
 }
 
 /* ------------------------------------------------------------------ */

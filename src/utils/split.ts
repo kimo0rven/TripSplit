@@ -11,12 +11,13 @@ import type { SplitMode } from '@/types/expenses';
 /** Spreads `total` cents across `ids` as evenly as possible. */
 export const splitEqual = (totalCents: number, ids: string[]): Record<string, number> => {
   const result: Record<string, number> = {};
-  if (!ids.length || totalCents <= 0) return result;
+  const uniqueIds = [...new Set(ids.filter(Boolean))];
+  if (!uniqueIds.length || !Number.isFinite(totalCents) || totalCents <= 0) return result;
 
-  const base = Math.floor(totalCents / ids.length);
-  let remainder = totalCents - base * ids.length;
+  const base = Math.floor(totalCents / uniqueIds.length);
+  let remainder = totalCents - base * uniqueIds.length;
 
-  ids.forEach((id) => {
+  uniqueIds.forEach((id) => {
     const extra = remainder > 0 ? 1 : 0;
     if (remainder > 0) remainder -= 1;
     result[id] = base + extra;
@@ -34,7 +35,7 @@ export const splitByWeights = (
     ([, weight]) => Number.isFinite(weight) && weight > 0,
   );
   const result: Record<string, number> = {};
-  if (!entries.length || totalCents <= 0) return result;
+  if (!entries.length || !Number.isFinite(totalCents) || totalCents <= 0) return result;
 
   const totalWeight = entries.reduce((sum, [, weight]) => sum + weight, 0);
   if (totalWeight <= 0) return result;
@@ -121,17 +122,28 @@ export const validateSplit = (
   accountsFor: string[],
   values: Record<string, number> = {},
 ): ValidationResult => {
-  if (totalCents <= 0) {
+  if (!Number.isFinite(totalCents) || totalCents <= 0) {
     return { ok: false, message: 'Enter an amount greater than zero.' };
   }
-  if (accountsFor.length === 0) {
+  const cleanIds = [...new Set(accountsFor.filter(Boolean))];
+  if (cleanIds.length === 0) {
     return { ok: false, message: 'Pick at least one person to split with.' };
   }
 
-  const picked = accountsFor.map((id) => Number(values[id]) || 0);
+  const rawPicked = cleanIds.map((id) => {
+    const raw = values[id];
+    if (raw === undefined || raw === null) return 0;
+    return Number(raw);
+  });
+
+  if (mode === 'percentage' || mode === 'custom') {
+    if (rawPicked.some((value) => !Number.isFinite(value) || value < 0)) {
+      return { ok: false, message: 'Shares cannot be negative.' };
+    }
+  }
 
   if (mode === 'percentage') {
-    const total = picked.reduce((sum, value) => sum + value, 0);
+    const total = rawPicked.reduce((sum, value) => sum + value, 0);
     if (total <= 0) {
       return { ok: false, message: 'Give at least one person a percentage.' };
     }
@@ -145,11 +157,12 @@ export const validateSplit = (
   }
 
   if (mode === 'custom') {
-    const total = picked.reduce((sum, value) => sum + value, 0);
-    if (total <= 0) {
+    // Round each member's amount in cents, matching computeShares exactly.
+    const totalCustomCents = rawPicked.reduce((sum, value) => sum + Math.round(value * 100), 0);
+    if (totalCustomCents <= 0) {
       return { ok: false, message: 'Give at least one person a share.' };
     }
-    if (Math.round(total * 100) !== totalCents) {
+    if (totalCustomCents !== Math.round(totalCents)) {
       return {
         ok: false,
         message: 'The custom amounts do not match the expense total yet.',

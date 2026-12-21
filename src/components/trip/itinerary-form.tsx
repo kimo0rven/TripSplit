@@ -8,6 +8,13 @@ import TimeField from '@/components/ui/time-field';
 import { BrandColors, Spacing } from '@/constants/theme';
 import { createItineraryItem, updateItineraryItem } from '@/services/Firebase/itineraryService';
 import { uploadItineraryPhoto } from '@/services/Supabase/receiptService';
+import { buildFileName } from '@/services/Supabase/uploadFile';
+import {
+  pendingPhotosFor,
+  queuePhotoUpload,
+  removePendingPhotosByUri,
+  resolvePhotoUris,
+} from '@/services/offline/photoQueue';
 import { ItineraryItem } from '@/types/expenses';
 import { pickImage, takePhoto } from '@/utils/imagePicker';
 import { toMinutes } from '@/utils/itinerary';
@@ -51,20 +58,37 @@ export default function ItineraryForm({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
 
-  // Fill the fields from the plan being edited each time the form opens.
+  // Fill the fields from the plan being edited (or reset for a fresh plan)
+  // each time the form opens.
   useEffect(() => {
-    if (!visible || !item) return;
-    setTitle(item.title);
-    setDay(item.day);
-    setTime(item.time ?? '');
-    setEndTime(item.endTime ?? '');
-    setLocation(item.location ?? '');
-    setNotes(item.notes ?? '');
-    setAttendeeIds(item.attendeeIds ?? []);
-    setPhotoUris(item.photoUrls ?? []);
-    setError('');
-    setSaving(false);
-  }, [visible, item]);
+    if (!visible) return;
+    if (item) {
+      setTitle(item.title);
+      setDay(item.day);
+      setTime(item.time ?? '');
+      setEndTime(item.endTime ?? '');
+      setLocation(item.location ?? '');
+      setNotes(item.notes ?? '');
+      setAttendeeIds(item.attendeeIds ?? []);
+      const queued = pendingPhotosFor(`trips/${tripId}/itinerary/${item.id}`).map(
+        (entry) => entry.localUri,
+      );
+      setPhotoUris([...(item.photoUrls ?? []), ...queued]);
+      setError('');
+      setSaving(false);
+    } else {
+      setTitle('');
+      setDay(defaultDay || todayKey());
+      setTime('');
+      setEndTime('');
+      setLocation('');
+      setNotes('');
+      setAttendeeIds([]);
+      setPhotoUris([]);
+      setError('');
+      setSaving(false);
+    }
+  }, [visible, item, defaultDay]);
 
   const reset = () => {
     setTitle('');
@@ -123,6 +147,10 @@ export default function ItineraryForm({
     // A plan that ends before it starts would show a negative duration.
     const start = toMinutes(time);
     const end = toMinutes(endTime);
+    if (end !== null && start === null) {
+      setError('Add a start time before setting an end time.');
+      return;
+    }
     if (start !== null && end !== null && end <= start) {
       setError('The end time needs to be later than the start time.');
       return;
@@ -130,26 +158,44 @@ export default function ItineraryForm({
 
     setSaving(true);
     try {
-      const photoUrls: string[] = [];
-      for (const uri of photoUris) {
-        // Photos that are already uploaded keep their link.
-        if (/^https?:\/\//.test(uri)) {
-          photoUrls.push(uri);
-          continue;
-        }
-        try {
-          photoUrls.push(await uploadItineraryPhoto(uri, tripId));
-        } catch (uploadError) {
-          console.error('Failed to upload plan photo:', uploadError);
-          setError(
-            `A photo could not be uploaded, so the plan was not saved. (${
-              (uploadError as any)?.message ?? 'unknown error'
-            })`,
-          );
-          setSaving(false);
-          return;
-        }
+      const existingQueued = item
+        ? pendingPhotosFor(`trips/${tripId}/itinerary/${item.id}`).map((entry) => entry.localUri)
+        : [];
+      let photoUrls: string[] = [];
+      let photosToQueue: string[] = [];
+      let removedQueued: string[] = [];
+      try {
+        const resolved = await resolvePhotoUris(photoUris, existingQueued, (uri) =>
+          uploadItineraryPhoto(uri, tripId),
+        );
+        photoUrls = resolved.uploadedUrls;
+        photosToQueue = resolved.toQueue;
+        removedQueued = resolved.removedQueuedUris;
+      } catch (uploadError) {
+        console.error('Failed to upload plan photo:', uploadError);
+        setError(
+          `A photo could not be uploaded, so the plan was not saved. (${
+            (uploadError as any)?.message ?? 'unknown error'
+          })`,
+        );
+        setSaving(false);
+        return;
       }
+
+      const queuePhotosFor = async (itemId: string) => {
+        const recordPath = `trips/${tripId}/itinerary/${itemId}`;
+        if (removedQueued.length) {
+          await removePendingPhotosByUri(recordPath, removedQueued).catch(() => {});
+        }
+        for (const localUri of photosToQueue) {
+          await queuePhotoUpload({
+            localUri,
+            storagePath: `itinerary/${tripId}/${buildFileName(localUri)}`,
+            recordPath,
+            field: 'photoUrls',
+          }).catch((err) => console.warn('Could not queue offline itinerary photo:', err));
+        }
+      };
 
       if (item) {
         const changes = { title, day, time, endTime, location, notes, attendeeIds, photoUrls };
@@ -161,6 +207,7 @@ export default function ItineraryForm({
           by: currentUserId,
           byName: memberNames[currentUserId] || 'Someone',
         });
+        await queuePhotosFor(item.id);
         const {
           time: _t,
           endTime: _e,
@@ -199,6 +246,7 @@ export default function ItineraryForm({
         photoUrls,
         createdBy: currentUserId,
       });
+      await queuePhotosFor(saved.id);
       reset();
       onSaved(saved);
     } catch (err: any) {
@@ -220,7 +268,7 @@ export default function ItineraryForm({
             title={saving ? 'Saving…' : item ? 'Save changes' : 'Save plan'}
             onPress={handleSave}
             buttonColor={BrandColors.base50}
-            textColor={BrandColors.primary}
+            textColor={BrandColors.onBrand}
             borderColor={BrandColors.base50}
             borderWidth={0}
             disabled={saving}

@@ -118,6 +118,7 @@ export default function ReactionStrip({
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
+          style={styles.pickerScroll}
           contentContainerStyle={styles.picker}
         >
           {REACTIONS.map((emoji) => {
@@ -170,7 +171,12 @@ const styles = themedStyles(() => ({
   countMine: {
     color: isDarkTheme() ? BrandColors.onBrand : BrandColors.base700,
   },
+  pickerScroll: {
+    flexGrow: 0,
+    flexShrink: 0,
+  },
   picker: {
+    alignItems: 'center',
     gap: Spacing.one,
   },
   pick: {

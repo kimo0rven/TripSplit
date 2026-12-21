@@ -12,7 +12,17 @@ import * as ImagePicker from 'expo-image-picker';
 import { useRouter } from 'expo-router';
 import { Camera, Check, Plus, Users } from 'lucide-react-native';
 import { useState } from 'react';
-import { Image, Linking, Pressable, Text, View } from 'react-native';
+import {
+  Image,
+  KeyboardAvoidingView,
+  Linking,
+  Platform,
+  Pressable,
+  ScrollView,
+  Text,
+  View,
+} from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { themedStyles } from '@/constants/themed-styles';
 
 const TOTAL_STEPS = 4;
@@ -29,22 +39,29 @@ export default function AccountSetup() {
 
   const hasFullname = fullname.trim().length > 0;
   const pickImage = async () => {
-    const permissionResult = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    setSaveError('');
+    try {
+      const permissionResult = await ImagePicker.requestMediaLibraryPermissionsAsync();
 
-    if (!permissionResult.granted) {
-      alert('Permission to access media library is required!');
-      return;
-    }
+      if (!permissionResult.granted) {
+        setSaveError('Permission to access your photo library is needed to pick a profile photo.');
+        return;
+      }
 
-    const result = await ImagePicker.launchImageLibraryAsync({
-      mediaTypes: ['images'],
-      allowsEditing: true,
-      aspect: [1, 1],
-      quality: 0.8,
-    });
+      const result = await ImagePicker.launchImageLibraryAsync({
+        mediaTypes: ['images'],
+        allowsEditing: true,
+        aspect: [1, 1],
+        quality: 0.8,
+      });
 
-    if (!result.canceled && result.assets[0].uri) {
-      setAvatarUri(result.assets[0].uri);
+      const uri = result.assets?.[0]?.uri;
+      if (!result.canceled && uri) {
+        setAvatarUri(uri);
+      }
+    } catch (err) {
+      console.error('Could not open photo library:', err);
+      setSaveError('Could not open your photo library. Please try again.');
     }
   };
 
@@ -75,6 +92,7 @@ export default function AccountSetup() {
   };
 
   const handleContinue = async () => {
+    if (saving || askingNotifications) return;
     if (currentStep === 1 && !hasFullname) return;
     if (currentStep === 3) {
       await handleEnableNotifications();
@@ -121,7 +139,11 @@ export default function AccountSetup() {
       // should not stop the user from finishing setup. The name still has to be
       // written to the database, otherwise friends see "Friend" instead of it.
       try {
-        await updateUserData({ fullname: fullname.trim(), currency: selectedCurrency });
+        await updateUserData({
+          fullname: fullname.trim(),
+          currency: selectedCurrency,
+          ...(photoURL ? { photoURL } : {}),
+        });
       } catch (profileErr) {
         console.warn('Could not save your name and default currency:', profileErr);
       }
@@ -136,6 +158,7 @@ export default function AccountSetup() {
   };
 
   const handleSkip = () => {
+    if (saving || askingNotifications) return;
     if (currentStep < TOTAL_STEPS) {
       setCurrentStep((step) => step + 1);
       return;
@@ -243,81 +266,92 @@ export default function AccountSetup() {
   };
 
   return (
-    <View style={styles.container}>
-      <View style={styles.contentWrapper}>
-        <View style={styles.topSection}>
-          <View style={styles.topBar}>
-            {currentStep > 1 && (
-              <View style={styles.backButtonContainer}>
-                <Back onPress={handleBack} />
-              </View>
-            )}
+    <SafeAreaView style={styles.safeArea}>
+      <KeyboardAvoidingView
+        style={styles.flex}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      >
+        <ScrollView
+          contentContainerStyle={styles.container}
+          showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
+        >
+          <View style={styles.contentWrapper}>
+            <View style={styles.topSection}>
+              <View style={styles.topBar}>
+                {currentStep > 1 && (
+                  <View style={styles.backButtonContainer}>
+                    <Back onPress={handleBack} />
+                  </View>
+                )}
 
-            <View style={styles.steps}>
-              {Array.from({ length: TOTAL_STEPS }, (_, index) => {
-                const step = index + 1;
-                return (
-                  <View
-                    key={step}
-                    style={[
-                      styles.step,
-                      step === currentStep ? styles.activeStep : styles.inactiveStep,
-                    ]}
-                  />
-                );
-              })}
+                <View style={styles.steps}>
+                  {Array.from({ length: TOTAL_STEPS }, (_, index) => {
+                    const step = index + 1;
+                    return (
+                      <View
+                        key={step}
+                        style={[
+                          styles.step,
+                          step === currentStep ? styles.activeStep : styles.inactiveStep,
+                        ]}
+                      />
+                    );
+                  })}
+                </View>
+
+                {currentStep === 3 && (
+                  <Pressable style={styles.skipButton} onPress={handleSkip}>
+                    <Text style={styles.skipText}>Skip</Text>
+                  </Pressable>
+                )}
+              </View>
+
+              <View style={styles.sectionContainer}>{renderStepContent()}</View>
             </View>
 
-            {currentStep == 3 && (
-              <Pressable style={styles.skipButton} onPress={handleSkip}>
-                <Text style={styles.skipText}>Skip</Text>
-              </Pressable>
-            )}
+            <View style={styles.continueSection}>
+              {!!saveError && <Text style={styles.saveErrorText}>{saveError}</Text>}
+              {currentStep === 3 && notificationNote === 'blocked' && (
+                <Text style={styles.saveErrorText}>
+                  Notifications are turned off for TripSplit on this phone.{' '}
+                  <Text style={styles.settingsLink} onPress={() => void Linking.openSettings()}>
+                    Open settings
+                  </Text>{' '}
+                  to turn them on, then tap Try again.
+                </Text>
+              )}
+              <PrimaryButton
+                onPress={handleContinue}
+                title={
+                  saving
+                    ? 'Saving...'
+                    : currentStep === 3
+                      ? askingNotifications
+                        ? 'Asking…'
+                        : notificationNote === 'blocked'
+                          ? 'Try again'
+                          : 'Enable Notifications'
+                      : currentStep === TOTAL_STEPS
+                        ? 'Finish'
+                        : 'Continue'
+                }
+                buttonColor={BrandColors.base50}
+                textColor={BrandColors.onBrand}
+                borderColor={BrandColors.base50}
+                borderWidth={0}
+                disabled={saving || askingNotifications || (currentStep === 1 && !hasFullname)}
+              />
+              {currentStep === 3 && (
+                <Pressable style={styles.notNowButton} onPress={handleSkip}>
+                  <Text style={styles.notNowText}>Not Now</Text>
+                </Pressable>
+              )}
+            </View>
           </View>
-
-          <View style={styles.sectionContainer}>{renderStepContent()}</View>
-        </View>
-
-        <View style={styles.continueSection}>
-          {!!saveError && <Text style={styles.saveErrorText}>{saveError}</Text>}
-          {currentStep === 3 && notificationNote === 'blocked' && (
-            <Text style={styles.saveErrorText}>
-              Notifications are turned off for TripSplit on this phone.{' '}
-              <Text style={styles.settingsLink} onPress={() => void Linking.openSettings()}>
-                Open settings
-              </Text>{' '}
-              to turn them on, then tap Try again.
-            </Text>
-          )}
-          <PrimaryButton
-            onPress={handleContinue}
-            title={
-              saving
-                ? 'Saving...'
-                : currentStep === 3
-                  ? askingNotifications
-                    ? 'Asking…'
-                    : notificationNote === 'blocked'
-                      ? 'Try again'
-                      : 'Enable Notifications'
-                  : currentStep === TOTAL_STEPS
-                    ? 'Finish'
-                    : 'Continue'
-            }
-            buttonColor={BrandColors.base50}
-            textColor={BrandColors.primary}
-            borderColor={BrandColors.base50}
-            borderWidth={0}
-            disabled={currentStep === 1 && !hasFullname}
-          />
-          {currentStep === 3 && (
-            <Pressable style={styles.notNowButton} onPress={handleSkip}>
-              <Text style={styles.notNowText}>Not Now</Text>
-            </Pressable>
-          )}
-        </View>
-      </View>
-    </View>
+        </ScrollView>
+      </KeyboardAvoidingView>
+    </SafeAreaView>
   );
 }
 
@@ -327,8 +361,15 @@ const styles = themedStyles(() => ({
     color: BrandColors.info,
     textDecorationLine: 'underline',
   },
-  container: {
+  safeArea: {
     flex: 1,
+    backgroundColor: BrandColors.background,
+  },
+  flex: {
+    flex: 1,
+  },
+  container: {
+    flexGrow: 1,
     alignItems: 'center',
     justifyContent: 'center',
     backgroundColor: BrandColors.background,

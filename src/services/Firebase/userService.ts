@@ -1,8 +1,11 @@
 import { auth } from '@/config/firebase';
+import { emailKey } from '@/services/Firebase/privateData';
 import { fetchUserTrips, leaveTrip } from '@/services/Firebase/tripService';
-import { readPath, writeUpdates } from '@/services/offline/offlineStore';
+import { clearOfflineData, readPath, writeUpdates } from '@/services/offline/offlineStore';
+import { forgetPushToken } from '@/services/reminders/push';
 import UserProfileUpdate, { AuthProfileUpdate } from '@/types/userService';
 import { uploadAvatar } from '@/services/Supabase/storageService';
+import { deleteToken } from '@/utils/secureStorage';
 import {
   EmailAuthProvider,
   deleteUser,
@@ -47,13 +50,15 @@ export async function updateUserData(data: UserProfileUpdate, uid?: string): Pro
   }
 
   try {
-    await writeUpdates({
-      [`users/${targetUid}`]: {
-        ...((await readPath(`users/${targetUid}`)) as Record<string, unknown> | null),
-        ...data,
-        updatedAt: new Date().toISOString(),
-      },
+    const updates: Record<string, unknown> = {
+      [`users/${targetUid}/updatedAt`]: new Date().toISOString(),
+    };
+    Object.entries(data).forEach(([key, value]) => {
+      if (value !== undefined) {
+        updates[`users/${targetUid}/${key}`] = value;
+      }
     });
+    await writeUpdates(updates);
   } catch (error) {
     console.error('Failed to update user data:', error);
     throw error;
@@ -128,18 +133,19 @@ export async function saveProfile(input: {
 
   try {
     const index = (await readPath('userTrips/' + user.uid)) as Record<string, unknown> | null;
-    const updates: Record<string, unknown> = {};
-    await Promise.all(
+    await Promise.allSettled(
       Object.keys(index ?? {}).map(async (tripId) => {
         const memberPath = 'trips/' + tripId + '/members/' + user.uid;
         const member = await readPath(memberPath);
         if (!member) return;
-        updates[memberPath + '/fullname'] = fullname;
-        if (photoURL) updates[memberPath + '/photoURL'] = photoURL;
-        if (removing) updates[memberPath + '/photoURL'] = null;
+        const tripUpdates: Record<string, unknown> = {
+          [memberPath + '/fullname']: fullname,
+        };
+        if (photoURL) tripUpdates[memberPath + '/photoURL'] = photoURL;
+        if (removing) tripUpdates[memberPath + '/photoURL'] = null;
+        await writeUpdates(tripUpdates);
       }),
     );
-    if (Object.keys(updates).length > 0) await writeUpdates(updates);
   } catch (error) {
     console.warn('Could not refresh your name on your trips:', error);
   }
@@ -170,13 +176,33 @@ export async function deleteAccount(password: string): Promise<void> {
   const user = auth.currentUser;
   if (!user?.email) throw new Error('No user is signed in.');
 
-  await reauthenticateWithCredential(user, EmailAuthProvider.credential(user.email, password));
+  const uid = user.uid;
+  const email = user.email;
 
-  const trips = await fetchUserTrips(user.uid);
+  await reauthenticateWithCredential(user, EmailAuthProvider.credential(email, password));
+
+  const trips = await fetchUserTrips(uid);
   for (const trip of trips) {
-    await leaveTrip(trip.id, user.uid);
+    await leaveTrip(trip.id, uid);
   }
 
-  await writeUpdates({ [`users/${user.uid}`]: null, [`userTrips/${user.uid}`]: null });
+  await forgetPushToken(uid).catch(() => undefined);
+
+  // Every trip was left above (clearing userTrips/{uid}/{tripId}).
+  // Clear all own user-scoped nodes before deleting the Firebase Auth record.
+  const cleanup: Record<string, unknown> = {
+    [`users/${uid}`]: null,
+    [`userPrivate/${uid}`]: null,
+    [`payDetails/${uid}`]: null,
+    [`notifications/${uid}`]: null,
+  };
+  const key = emailKey(email);
+  if (key) cleanup[`emailIndex/${key}`] = null;
+
+  await writeUpdates(cleanup);
   await deleteUser(user);
+  await Promise.all([
+    deleteToken().catch(() => undefined),
+    clearOfflineData().catch(() => undefined),
+  ]);
 }

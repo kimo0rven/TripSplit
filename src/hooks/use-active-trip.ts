@@ -1,6 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { fetchUserTrips } from '@/services/Firebase/tripService';
 import { subscribeToDataRefresh } from '@/services/offline/offlineStore';
+import { useLivePaths } from '@/hooks/use-live-paths';
 import { Trip } from '@/types/trips';
 import { todayKey } from '@/utils/money';
 import { resolveActiveTripId } from '@/utils/tripList';
@@ -59,8 +60,11 @@ export function useActiveTrip(userId?: string): ActiveTripState {
   // Tracks whether a list has ever arrived, so coming back to a screen that
   // already has data does not blank it out and show a spinner again.
   const loadedOnce = useRef(false);
+  const requestIdRef = useRef(0);
 
   const load = useCallback(async () => {
+    const reqId = ++requestIdRef.current;
+
     if (!userId) {
       setTrips([]);
       setActiveId('');
@@ -77,6 +81,8 @@ export function useActiveTrip(userId?: string): ActiveTripState {
         AsyncStorage.getItem(STORAGE_KEY).catch(() => null),
         AsyncStorage.getItem(CLEARED_KEY).catch(() => null),
       ]);
+
+      if (reqId !== requestIdRef.current) return;
 
       setTrips(list);
 
@@ -102,13 +108,22 @@ export function useActiveTrip(userId?: string): ActiveTripState {
         );
       }
     } catch (err) {
+      if (reqId !== requestIdRef.current) return;
       console.error('Failed to load your trips:', err);
       setError('Could not load your trips. Try again in a moment.');
     } finally {
-      loadedOnce.current = true;
-      setLoading(false);
+      if (reqId === requestIdRef.current) {
+        loadedOnce.current = true;
+        setLoading(false);
+      }
     }
   }, [userId]);
+
+  useEffect(() => {
+    return () => {
+      requestIdRef.current += 1;
+    };
+  }, []);
 
   // Reload on focus, so a trip created or left elsewhere shows up straight away.
   // The spinner is for the very first load only: after that the saved copy
@@ -119,6 +134,11 @@ export function useActiveTrip(userId?: string): ActiveTripState {
       load();
     }, [load]),
   );
+
+  // Watch the user's trip list live while focused so new invites or removals appear automatically.
+  useLivePaths(userId ? [`userTrips/${userId}`] : [], () => {
+    void load();
+  });
 
   // Data refreshed in the background reaches the screen without a spinner.
   useEffect(() => {
@@ -131,6 +151,7 @@ export function useActiveTrip(userId?: string): ActiveTripState {
   }, [userId, load]);
 
   const selectTrip = useCallback((tripId: string) => {
+    requestIdRef.current += 1;
     setActiveId(tripId);
     // Picking a trip answers the question a removal asked, so the flag goes:
     // without this the next load would drop the trip straight off again.
@@ -150,6 +171,7 @@ export function useActiveTrip(userId?: string): ActiveTripState {
    * it, which is what a trip still months away needs.
    */
   const clearTrip = useCallback(() => {
+    requestIdRef.current += 1;
     setActiveId('');
     AsyncStorage.multiSet([
       [CLEARED_KEY, '1'],

@@ -1,10 +1,11 @@
-import BackButton from '@/components/Button/back-button';
+import ScreenHeader from '@/components/ui/screen-header';
+import { useSafeBack } from '@/hooks/use-safe-back';
 import EmptyState from '@/components/ui/empty-state';
 import EditLog from '@/components/trip/edit-log';
 import { BrandColors, MaxContentWidth, Spacing } from '@/constants/theme';
 import { EditLogEntry } from '@/types/expenses';
 import { History } from 'lucide-react-native';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useLocalSearchParams } from 'expo-router';
 import { ScrollView, Text, View } from 'react-native';
 import { themedStyles } from '@/constants/themed-styles';
 
@@ -20,7 +21,7 @@ import { themedStyles } from '@/constants/themed-styles';
  * this page instant and works with no connection.
  */
 export default function EditLogScreen() {
-  const router = useRouter();
+  const goBack = useSafeBack('/dashboard');
   const { title, subtitle, history } = useLocalSearchParams<{
     title?: string;
     subtitle?: string;
@@ -40,19 +41,7 @@ export default function EditLogScreen() {
 
   return (
     <View style={styles.flex}>
-      <View style={styles.header}>
-        <View style={styles.backWrapper}>
-          <BackButton onPress={() => router.back()} />
-        </View>
-        <Text style={styles.headerTitle} numberOfLines={1}>
-          Edit log
-        </Text>
-        {!!subtitle && (
-          <Text style={styles.headerSub} numberOfLines={2}>
-            {subtitle}
-          </Text>
-        )}
-      </View>
+      <ScreenHeader title="Edit log" subtitle={subtitle || undefined} onBack={goBack} />
 
       <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
         <View style={styles.container}>

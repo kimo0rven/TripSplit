@@ -7,6 +7,7 @@ import {
   declineJoinRequest,
   fetchJoinRequests,
 } from '@/services/Firebase/tripService';
+import { useLivePaths } from '@/hooks/use-live-paths';
 import { JoinRequest, TripMember } from '@/types/trips';
 import { useFocusEffect } from 'expo-router';
 import { ChevronRight, UserPlus } from 'lucide-react-native';
@@ -49,6 +50,7 @@ export default function JoinRequests({ tripId, ownerId, onApproved }: JoinReques
   }, [tripId]);
 
   useFocusEffect(load);
+  useLivePaths(tripId ? [`joinRequests/${tripId}`] : [], load);
 
   const answer = async (request: JoinRequest, letIn: boolean) => {
     if (busyId) return;

@@ -16,6 +16,7 @@ export const TRIP_NAME_LIMIT = 22;
  * fits comes back untouched - no ellipsis, because nothing was hidden.
  */
 export const shortName = (name: string | null | undefined, max = TRIP_NAME_LIMIT): string => {
+  if (max <= 0) return '';
   const clean = (name ?? '').trim();
   if (clean.length <= max) return clean;
 

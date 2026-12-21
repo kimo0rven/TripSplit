@@ -59,7 +59,14 @@ export default function ConfirmDialog({
   }, [visible, busy, onCancel]);
 
   return (
-    <Modal visible={visible} transparent animationType="fade" onRequestClose={onCancel}>
+    <Modal
+      visible={visible}
+      transparent
+      animationType="fade"
+      onRequestClose={() => {
+        if (!busy) onCancel();
+      }}
+    >
       <View style={styles.overlay}>
         <Pressable style={styles.dismissArea} onPress={busy ? undefined : onCancel} />
         <View style={styles.card}>

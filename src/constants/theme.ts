@@ -111,7 +111,11 @@ export const isDarkTheme = () => dark;
 /** Whether a colour is the brand yellow, which needs `onBrand` text on it. */
 export const isBrandYellow = (color?: string) =>
   !!color &&
-  (color === BrandColors.base50 || color === BrandColors.base500 || color === BrandColors.base600);
+  (color === BrandColors.base50 ||
+    color === BrandColors.base200 ||
+    color === BrandColors.base400 ||
+    color === BrandColors.base500 ||
+    color === BrandColors.base600);
 
 /** Goes up by one every time the colours change. */
 export const getThemeVersion = () => themeVersion;
@@ -123,11 +127,22 @@ export const subscribeToTheme = (listener: () => void) => {
   };
 };
 
+const syncWebChrome = (isDark: boolean) => {
+  if (Platform.OS !== 'web' || typeof document === 'undefined') return;
+  document.documentElement.style.colorScheme = isDark ? 'dark' : 'light';
+  if (document.body) {
+    document.body.style.backgroundColor = BrandColors.background;
+  }
+};
+
+syncWebChrome(startedDark);
+
 /** Switches every colour to the light or dark set, and redraws the app. */
 export const setDarkTheme = (next: boolean) => {
   if (next === dark) return;
   dark = next;
   Object.assign(BrandColors, next ? DARK_COLORS : LIGHT_COLORS);
+  syncWebChrome(next);
   themeVersion += 1;
   listeners.forEach((listener) => listener());
 };

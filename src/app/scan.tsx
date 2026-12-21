@@ -44,9 +44,21 @@ export default function ScanScreen() {
 
   // The camera fires many scans a second - keep this so one QR is handled once.
   const handledRef = useRef(false);
-  const sweep = useRef(new Animated.Value(0)).current;
-  const goingUp = useRef(new Animated.Value(0)).current;
+  const rescanTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const navTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [sweep] = useState(() => new Animated.Value(0));
+  const [goingUp] = useState(() => new Animated.Value(0));
+
+  useEffect(
+    () => () => {
+      if (rescanTimer.current) clearTimeout(rescanTimer.current);
+      if (navTimer.current) clearTimeout(navTimer.current);
+    },
+    [],
+  );
+
   useEffect(() => {
+    const native = Platform.OS !== 'web';
     const loop = Animated.loop(
       Animated.sequence([
         Animated.parallel([
@@ -54,32 +66,34 @@ export default function ScanScreen() {
             toValue: 1,
             duration: 2000,
             easing: Easing.inOut(Easing.quad),
-            useNativeDriver: true,
+            useNativeDriver: native,
           }),
-          Animated.timing(goingUp, { toValue: 0, duration: 0, useNativeDriver: true }),
+          Animated.timing(goingUp, { toValue: 0, duration: 0, useNativeDriver: native }),
         ]),
         Animated.parallel([
           Animated.timing(sweep, {
             toValue: 0,
             duration: 2000,
             easing: Easing.inOut(Easing.quad),
-            useNativeDriver: true,
+            useNativeDriver: native,
           }),
-          Animated.timing(goingUp, { toValue: 1, duration: 0, useNativeDriver: true }),
+          Animated.timing(goingUp, { toValue: 1, duration: 0, useNativeDriver: native }),
         ]),
       ]),
     );
     loop.start();
     return () => loop.stop();
-  }, [sweep]);
+  }, [sweep, goingUp]);
 
   /** Lets the camera be used again after a cancelled or failed scan. */
-  const allowRescan = () => {
+  const allowRescan = useCallback(() => {
     setBusy(false);
-    setTimeout(() => {
+    if (rescanTimer.current) clearTimeout(rescanTimer.current);
+    rescanTimer.current = setTimeout(() => {
+      rescanTimer.current = null;
       handledRef.current = false;
     }, 1500);
-  };
+  }, []);
 
   const handleScanned = useCallback(
     async ({ data }: { data: string }) => {
@@ -117,7 +131,11 @@ export default function ScanScreen() {
           await savePendingJoinCode(code);
           setStatus('You’re offline. The trip code was saved for when you’re back online.');
           setBusy(false);
-          setTimeout(() => router.replace('/dashboard' as any), 1500);
+          if (navTimer.current) clearTimeout(navTimer.current);
+          navTimer.current = setTimeout(() => {
+            navTimer.current = null;
+            router.replace('/dashboard' as any);
+          }, 1500);
           return;
         }
 
@@ -139,7 +157,7 @@ export default function ScanScreen() {
         allowRescan();
       }
     },
-    [busy, currentUser, router],
+    [allowRescan, busy, currentUser, router],
   );
 
   /**
@@ -214,7 +232,11 @@ export default function ScanScreen() {
 
       setPendingFriendId('');
       setStatus('Request sent!');
-      setTimeout(() => router.replace('/friends' as any), 700);
+      if (navTimer.current) clearTimeout(navTimer.current);
+      navTimer.current = setTimeout(() => {
+        navTimer.current = null;
+        router.replace('/friends' as any);
+      }, 700);
     } catch (err: any) {
       console.error('Failed to send friend request:', err);
       setPendingFriendId('');
@@ -238,7 +260,9 @@ export default function ScanScreen() {
         <View style={styles.topBar}>
           <Pressable
             style={styles.closeButton}
-            onPress={() => router.back()}
+            onPress={() =>
+              router.canGoBack() ? router.back() : router.replace('/dashboard' as any)
+            }
             accessibilityRole="button"
             accessibilityLabel="Close the scanner"
             hitSlop={10}
@@ -259,7 +283,7 @@ export default function ScanScreen() {
             title="Allow camera"
             onPress={requestPermission}
             buttonColor={BrandColors.base50}
-            textColor={BrandColors.primary}
+            textColor={BrandColors.onBrand}
             borderColor={BrandColors.base50}
             borderWidth={0}
           />
@@ -278,7 +302,7 @@ export default function ScanScreen() {
       <View style={styles.topBar}>
         <Pressable
           style={styles.closeButton}
-          onPress={() => router.back()}
+          onPress={() => (router.canGoBack() ? router.back() : router.replace('/dashboard' as any))}
           accessibilityRole="button"
           accessibilityLabel="Close the scanner"
           hitSlop={10}
@@ -341,7 +365,7 @@ export default function ScanScreen() {
 
         {!!status && (
           <View style={styles.statusPill}>
-            <ActivityIndicator color={BrandColors.background} size="small" />
+            <ActivityIndicator color="#FFFFFF" size="small" />
             <Text style={styles.statusText}>{status}</Text>
           </View>
         )}
@@ -524,7 +548,7 @@ const styles = themedStyles(() => ({
   statusText: {
     fontFamily: 'PlusJakartaSans-Medium',
     fontSize: 13,
-    color: BrandColors.background,
+    color: '#FFFFFF',
   },
   footer: {
     paddingHorizontal: 25,

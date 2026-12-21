@@ -87,8 +87,10 @@ export const diffExpense = (
   );
   push(changes, 'Items', describeItems(ctx, before.items), describeItems(ctx, after.items));
   push(changes, 'Category', before.category, after.category);
-  const when = (s: ExpenseSnapshot) =>
-    formatDay(s.spentOn) + (s.spentTime ? ' ' + formatTime(s.spentTime) : '');
+  const when = (s: ExpenseSnapshot) => {
+    const clock = s.spentTime ? formatTime(s.spentTime) : '';
+    return formatDay(s.spentOn) + (clock ? ' ' + clock : '');
+  };
   push(changes, 'Date', when(before), when(after));
 
   return changes;
@@ -141,14 +143,14 @@ export const diffItinerary = (before: ItinerarySnapshot, after: ItinerarySnapsho
   push(
     changes,
     'Time',
-    before.time ? formatTime(before.time) : 'none',
-    after.time ? formatTime(after.time) : 'none',
+    (before.time && formatTime(before.time)) || 'none',
+    (after.time && formatTime(after.time)) || 'none',
   );
   push(
     changes,
     'Ends',
-    before.endTime ? formatTime(before.endTime) : 'none',
-    after.endTime ? formatTime(after.endTime) : 'none',
+    (before.endTime && formatTime(before.endTime)) || 'none',
+    (after.endTime && formatTime(after.endTime)) || 'none',
   );
   push(changes, 'Place', before.location || 'none', after.location || 'none');
   push(changes, 'Description', before.notes || 'none', after.notes || 'none');
@@ -207,7 +209,10 @@ const parseChanges = (raw: unknown): Change[] => {
 /** Firebase hands the log back as an object keyed by id; turn it into a newest-first list. */
 export const historyOf = (raw: unknown): EditLogEntry[] | undefined => {
   if (!raw || typeof raw !== 'object') return undefined;
-  const list = Object.entries(raw as Record<string, Record<string, unknown>>)
+  const list = Object.entries(raw as Record<string, unknown>)
+    .filter((entry): entry is [string, Record<string, unknown>] =>
+      Boolean(entry[1] && typeof entry[1] === 'object'),
+    )
     .map(([id, value]) => ({
       id,
       at: String(value.at ?? ''),
@@ -215,6 +220,6 @@ export const historyOf = (raw: unknown): EditLogEntry[] | undefined => {
       byName: String(value.byName ?? ''),
       changes: parseChanges(value.changes),
     }))
-    .sort((a, b) => (a.at < b.at ? 1 : -1));
+    .sort((a, b) => (a.at === b.at ? 0 : a.at < b.at ? 1 : -1));
   return list.length ? list : undefined;
 };

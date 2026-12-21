@@ -1,5 +1,6 @@
 import PrimaryButton from '@/components/Button/primary-button';
 import { switchColors } from '@/components/settings/settings-rows';
+import BudgetSheet from '@/components/trip/budget-sheet';
 import CurrencyField from '@/components/ui/currency-field';
 import BottomSheet from '@/components/ui/bottom-sheet';
 import { HelperText } from '@/components/ui/card';
@@ -17,7 +18,7 @@ import TabSlider from '@/components/ui/tab-slider';
 import { cleanRateText, rateText as rateText_ } from '@/utils/foreignAmount';
 import { formatMoney, todayKey } from '@/utils/money';
 import { Lock, LockOpen, Trash2 } from 'lucide-react-native';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Pressable, ScrollView, Switch, Text, View } from 'react-native';
 import { themedStyles } from '@/constants/themed-styles';
 
@@ -44,7 +45,8 @@ interface TripSettingsSheetProps {
   /** True when the trip has expenses or payments, which a new currency would convert. */
   hasMoney?: boolean;
   currentBudget?: number;
-  onEditBudget?: () => void;
+  /** Called when the stacked Trip budget sheet saves a new budget amount. */
+  onBudgetSaved?: (amount: number) => void;
   /** Asks to delete the whole trip. The screen confirms before anything goes. */
   onDelete?: () => void;
   /** Whether the trip is closed right now. */
@@ -85,7 +87,7 @@ export default function TripSettingsSheet({
   currentAllowEarlySpending = false,
   hasMoney = false,
   currentBudget = 0,
-  onEditBudget,
+  onBudgetSaved,
   onDelete,
   closed = false,
   onToggleClosed,
@@ -117,6 +119,10 @@ export default function TripSettingsSheet({
   };
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const [budgetOpen, setBudgetOpen] = useState(false);
+  // Tracks whether convertTripCurrency already succeeded in this session so a
+  // retry after a failed updateTripSettings never double-converts amounts.
+  const convertedCurrencyRef = useRef<string | null>(null);
 
   // Start from what the trip has now, every time the sheet is opened.
   useEffect(() => {
@@ -134,6 +140,8 @@ export default function TripSettingsSheet({
     setRateStatus('ready');
     setError('');
     setSaving(false);
+    setBudgetOpen(false);
+    convertedCurrencyRef.current = null;
   }, [
     visible,
     currentName,
@@ -167,9 +175,15 @@ export default function TripSettingsSheet({
 
     try {
       // Converting writes the new currency with every amount, in one go.
-      if (currency !== currentCurrency && hasMoney && convert) {
+      if (
+        currency !== currentCurrency &&
+        hasMoney &&
+        convert &&
+        convertedCurrencyRef.current !== currency
+      ) {
         if (!rateNumber) throw new Error('Enter the exchange rate to convert at.');
         await convertTripCurrency(tripId, currentCurrency, currency, rateNumber);
+        convertedCurrencyRef.current = currency;
       }
       await updateTripSettings(tripId, editorId, {
         name: trimmedName,
@@ -195,6 +209,7 @@ export default function TripSettingsSheet({
     } catch (err: any) {
       console.error('Failed to save trip settings:', err);
       setError(err?.message || 'Could not save the trip settings.');
+    } finally {
       setSaving(false);
     }
   };
@@ -203,7 +218,26 @@ export default function TripSettingsSheet({
     <BottomSheet
       visible={visible}
       title="Trip settings"
-      onClose={onClose}
+      onClose={() => {
+        if (!saving) {
+          setBudgetOpen(false);
+          onClose();
+        }
+      }}
+      overlay={
+        onBudgetSaved ? (
+          <BudgetSheet
+            nested
+            visible={visible && budgetOpen}
+            onClose={() => setBudgetOpen(false)}
+            tripId={tripId}
+            currentUserId={editorId}
+            currency={currentCurrency}
+            currentBudget={currentBudget}
+            onSaved={onBudgetSaved}
+          />
+        ) : undefined
+      }
       footer={
         <>
           {!!error && <HelperText tone="error">{error}</HelperText>}
@@ -211,7 +245,7 @@ export default function TripSettingsSheet({
             title={saving ? 'Saving…' : 'Save changes'}
             onPress={handleSave}
             buttonColor={BrandColors.base50}
-            textColor={BrandColors.primary}
+            textColor={BrandColors.onBrand}
             borderColor={BrandColors.base50}
             borderWidth={0}
             disabled={!trimmedName || !startDate || saving || !changed}
@@ -253,10 +287,14 @@ export default function TripSettingsSheet({
           }}
         />
 
-        {!!onEditBudget && (
+        {!!onBudgetSaved && (
           <View style={styles.section}>
             <Text style={styles.sectionTitle}>Trip budget</Text>
-            <Pressable style={styles.budgetRow} onPress={onEditBudget} accessibilityRole="button">
+            <Pressable
+              style={styles.budgetRow}
+              onPress={() => setBudgetOpen(true)}
+              accessibilityRole="button"
+            >
               <Text style={styles.budgetText}>
                 {currentBudget > 0 ? formatMoney(currentBudget, currentCurrency) : 'No budget set'}
               </Text>

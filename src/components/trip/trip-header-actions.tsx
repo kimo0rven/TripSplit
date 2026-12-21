@@ -98,7 +98,7 @@ export default function TripHeaderActions({
                 accessibilityRole="button"
                 accessibilityLabel="Remove this trip from the dashboard"
               >
-                <Star size={16} color={BrandColors.onBrand} fill={BrandColors.primary} />
+                <Star size={16} color={BrandColors.onBrand} fill={BrandColors.onBrand} />
               </Pressable>
             ) : (
               <Pressable

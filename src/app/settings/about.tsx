@@ -1,4 +1,6 @@
 import BackButton from '@/components/Button/back-button';
+import { useSafeBack } from '@/hooks/use-safe-back';
+import PrimaryButton from '@/components/Button/primary-button';
 import { BrandColors, MaxContentWidth, Spacing } from '@/constants/theme';
 import Constants from 'expo-constants';
 import { useRouter } from 'expo-router';
@@ -12,9 +14,10 @@ import {
   Wallet,
 } from 'lucide-react-native';
 import { ReactNode } from 'react';
-import { ScrollView, Text, View } from 'react-native';
+import { Image, ScrollView, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { themedStyles } from '@/constants/themed-styles';
+import appLogo from '@/assets/images/logo_on_yellow.png';
 
 const HOW_STEPS: { icon: typeof Users; title: string; body: string }[] = [
   {
@@ -83,11 +86,12 @@ function Paragraph({ children }: { children: ReactNode }) {
 
 export default function AboutScreen() {
   const router = useRouter();
+  const goBack = useSafeBack('/settings');
 
   return (
     <SafeAreaView style={styles.flex} edges={['top']}>
       <View style={styles.header}>
-        <BackButton onPress={() => router.back()} />
+        <BackButton onPress={goBack} />
         <Text style={styles.headerTitle}>How TripSplit works</Text>
       </View>
 
@@ -95,7 +99,7 @@ export default function AboutScreen() {
         <View style={styles.container}>
           <View style={styles.hero}>
             <View style={styles.logo}>
-              <Text style={styles.logoText}>T</Text>
+              <Image source={appLogo} style={styles.logoImage} resizeMode="contain" />
             </View>
             <Text style={styles.heroTitle}>TripSplit</Text>
             <Text style={styles.heroSubtitle}>
@@ -103,6 +107,15 @@ export default function AboutScreen() {
             </Text>
             <Text style={styles.version}>Version {Constants.expoConfig?.version ?? '1.0.0'}</Text>
           </View>
+
+          <PrimaryButton
+            title="Replay onboarding tutorial"
+            onPress={() => router.push('/onboarding?replay=1' as any)}
+            buttonColor={BrandColors.base50}
+            textColor={BrandColors.onBrand}
+            borderColor={BrandColors.base50}
+            borderWidth={0}
+          />
 
           <Block title="The idea in one minute">
             <Paragraph>
@@ -195,15 +208,16 @@ const styles = themedStyles(() => ({
   },
   hero: { alignItems: 'center', gap: Spacing.one, paddingVertical: Spacing.two },
   logo: {
-    width: 64,
-    height: 64,
-    borderRadius: 18,
+    width: 72,
+    height: 72,
+    borderRadius: 20,
     backgroundColor: BrandColors.base50,
     alignItems: 'center',
     justifyContent: 'center',
+    overflow: 'hidden',
     marginBottom: Spacing.two,
   },
-  logoText: { fontFamily: 'PlusJakartaSans-Bold', fontSize: 32, color: BrandColors.onBrand },
+  logoImage: { width: 52, height: 52 },
   heroTitle: { fontFamily: 'PlusJakartaSans-Bold', fontSize: 24, color: BrandColors.heading },
   heroSubtitle: {
     fontFamily: 'PlusJakartaSans-Regular',

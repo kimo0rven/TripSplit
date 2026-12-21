@@ -3,9 +3,10 @@ import BottomSheet from '@/components/ui/bottom-sheet';
 import QrCode from '@/components/ui/qr-code';
 import { BrandColors, Spacing } from '@/constants/theme';
 import { buildTripQr } from '@/utils/qr';
+import * as Clipboard from 'expo-clipboard';
 import { Copy, Share2 } from 'lucide-react-native';
-import { useState } from 'react';
-import { Platform, Pressable, ScrollView, Share, Text, View } from 'react-native';
+import { useEffect, useRef, useState } from 'react';
+import { Pressable, ScrollView, Share, Text, View } from 'react-native';
 import { themedStyles } from '@/constants/themed-styles';
 
 interface TripShareSheetProps {
@@ -35,21 +36,27 @@ export default function TripShareSheet({
   onInviteFriends,
 }: TripShareSheetProps) {
   const [copied, setCopied] = useState(false);
+  const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(
+    () => () => {
+      if (copyTimer.current) clearTimeout(copyTimer.current);
+    },
+    [],
+  );
 
   const copyCode = async () => {
     const code = inviteCode || '';
     if (!code) return;
 
     try {
-      // A browser has a clipboard API; a phone does not, so there we share the
-      // text instead and let the person paste it where they like.
-      if (Platform.OS === 'web' && typeof navigator !== 'undefined' && navigator.clipboard) {
-        await navigator.clipboard.writeText(code);
-        setCopied(true);
-        setTimeout(() => setCopied(false), 2000);
-        return;
-      }
-      await shareInvite();
+      await Clipboard.setStringAsync(code);
+      setCopied(true);
+      if (copyTimer.current) clearTimeout(copyTimer.current);
+      copyTimer.current = setTimeout(() => {
+        copyTimer.current = null;
+        setCopied(false);
+      }, 2000);
     } catch {
       // Clipboard permissions can be refused; sharing is the fallback.
       await shareInvite();

@@ -2,26 +2,33 @@ import ListSkeleton from '@/components/ui/list-skeleton';
 import { useCombinedTotal } from '@/services/currency/useCombinedTotal';
 import RatesCredit from '@/components/ui/rates-credit';
 import BackButton from '@/components/Button/back-button';
+import ExpenseDetailSheet from '@/components/trip/expense-detail-sheet';
+import { CoversList } from '@/components/trip/settle/covers-list';
+import { useSafeBack } from '@/hooks/use-safe-back';
 import Avatar from '@/components/ui/avatar';
 import BottomSheet from '@/components/ui/bottom-sheet';
+import PhotoViewerSheet from '@/components/ui/photo-viewer-sheet';
 import { Card, HelperText } from '@/components/ui/card';
 import DayDivider from '@/components/ui/day-divider';
 import EmptyState from '@/components/ui/empty-state';
 import FilterChips, { FilterOption } from '@/components/ui/filter-chips';
 import { BrandColors, MaxContentWidth, Spacing } from '@/constants/theme';
 import { countsTowardBalance, isDeclined } from '@/utils/balance';
+import { coverageFor, type CoveredShare } from '@/utils/coverage';
+import { fetchExpenses } from '@/services/Firebase/expenseService';
 import { fetchSettlements } from '@/services/Firebase/settlementService';
 import { fetchUserTrips } from '@/services/Firebase/tripService';
 import { useAuth } from '@/services/Firebase/useAuth';
-import { Settlement } from '@/types/expenses';
+import { Expense, Settlement } from '@/types/expenses';
+import { TripMember } from '@/types/trips';
 import { groupByDay } from '@/utils/listGrouping';
 import { dayHeading, formatDay, formatMoney } from '@/utils/money';
 import { shortName } from '@/utils/format';
-import { Image } from 'expo-image';
+import SmartImage from '@/components/ui/smart-image';
 import { useRouter } from 'expo-router';
-import { ArrowRight, Receipt } from 'lucide-react-native';
+import { ArrowRight, ChevronRight, Receipt, ShoppingBag } from 'lucide-react-native';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Modal, Pressable, RefreshControl, ScrollView, Text, View } from 'react-native';
+import { Pressable, RefreshControl, ScrollView, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { themedStyles } from '@/constants/themed-styles';
 
@@ -38,6 +45,7 @@ interface Row {
   fromPhoto?: string;
   toName: string;
   toPhoto?: string;
+  members: TripMember[];
 }
 
 const FILTERS: { key: Filter; label: string }[] = [
@@ -51,12 +59,19 @@ export default function PaymentsScreen() {
   const router = useRouter();
   const { currentUser } = useAuth();
   const uid = currentUser?.uid;
+  const goBack = useSafeBack('/profile');
 
   const [rows, setRows] = useState<Row[] | null>(null);
   const [filter, setFilter] = useState<Filter>('all');
   const [tripFilter, setTripFilter] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
   const [openKey, setOpenKey] = useState<string | null>(null);
+  const [detailCovers, setDetailCovers] = useState<{
+    key: string;
+    items: CoveredShare[];
+    expenses: Expense[];
+  } | null>(null);
+  const [detailExpenseId, setDetailExpenseId] = useState<string | null>(null);
   const [viewerUri, setViewerUri] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
 
@@ -88,6 +103,7 @@ export default function PaymentsScreen() {
               fromPhoto: trip.members?.[settlement.from]?.photoURL,
               toName: trip.members?.[settlement.to]?.fullname ?? 'Someone who left',
               toPhoto: trip.members?.[settlement.to]?.photoURL,
+              members: Object.values(trip.members ?? {}),
             };
           });
       }),
@@ -127,9 +143,12 @@ export default function PaymentsScreen() {
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
     try {
-      setRows(await load());
+      const next = await load();
+      setFailed(false);
+      setRows(next);
     } catch (err) {
       console.error('Failed to load payments:', err);
+      setFailed(true);
     } finally {
       setRefreshing(false);
     }
@@ -162,6 +181,44 @@ export default function PaymentsScreen() {
 
   // Every payment counts towards the totals except a declined one, matching the balances.
   const detail = (rows ?? []).find((row) => `${row.tripId}-${row.settlement.id}` === openKey);
+
+  useEffect(() => {
+    if (!detail || !openKey || isDeclined(detail.settlement)) return;
+    let active = true;
+    const key = openKey;
+    const target = detail;
+    Promise.all([fetchExpenses(target.tripId), fetchSettlements(target.tripId)])
+      .then(([tripExpenses, tripSettlements]) => {
+        if (!active) return;
+        const items =
+          coverageFor(target.settlement.from, tripExpenses, tripSettlements).byPayment[
+            target.settlement.id
+          ] ?? [];
+        setDetailCovers({ key, items, expenses: tripExpenses });
+      })
+      .catch(() => {
+        if (active) setDetailCovers(null);
+      });
+    return () => {
+      active = false;
+    };
+  }, [detail, openKey]);
+
+  const activeCovers =
+    detail && openKey && !isDeclined(detail.settlement) && detailCovers?.key === openKey
+      ? detailCovers.items
+      : null;
+  const activeExpenses =
+    detail && openKey && detailCovers?.key === openKey ? detailCovers.expenses : [];
+  const detailExpense =
+    detail && detailExpenseId
+      ? (activeExpenses.find((entry) => entry.id === detailExpenseId) ?? null)
+      : null;
+  const closeDetail = () => {
+    setViewerUri(null);
+    setDetailExpenseId(null);
+    setOpenKey(null);
+  };
   const timeOf = (iso?: string) => {
     const date = iso ? new Date(iso) : null;
     return date && !isNaN(date.getTime())
@@ -192,7 +249,7 @@ export default function PaymentsScreen() {
   return (
     <SafeAreaView style={styles.flex} edges={['top']}>
       <View style={styles.header}>
-        <BackButton onPress={() => router.back()} />
+        <BackButton onPress={goBack} />
         <Text style={styles.headerTitle}>Payments</Text>
       </View>
 
@@ -240,6 +297,25 @@ export default function PaymentsScreen() {
           )}
 
           {rows !== null && (
+            <Pressable
+              style={({ pressed }) => [styles.paidBanner, pressed && styles.pressed]}
+              onPress={() => router.push('/profile/paid-items' as any)}
+              accessibilityRole="link"
+            >
+              <View style={styles.paidBannerIcon}>
+                <ShoppingBag size={16} color={BrandColors.info} />
+              </View>
+              <View style={styles.paidBannerText}>
+                <Text style={styles.paidBannerTitle}>View all paid items</Text>
+                <Text style={styles.paidBannerHint}>
+                  Every expense & receipt item you paid upfront or settled back
+                </Text>
+              </View>
+              <ChevronRight size={16} color={BrandColors.secondary} />
+            </Pressable>
+          )}
+
+          {rows !== null && (
             <View style={styles.filters}>
               {FILTERS.map((item) => (
                 <Pressable
@@ -268,24 +344,26 @@ export default function PaymentsScreen() {
           )}
 
           {rows !== null && shown.length === 0 && (
-            <EmptyState
-              icon={Receipt}
-              title={(rows ?? []).length === 0 ? 'No payments yet' : 'Nothing matches'}
-              message={
-                (rows ?? []).length === 0
-                  ? 'Payments you make or receive on any trip show up here.'
-                  : 'No payment fits these filters. Try a different trip or filter.'
-              }
-              actionLabel={(rows ?? []).length === 0 ? undefined : 'Clear filters'}
-              onAction={
-                (rows ?? []).length === 0
-                  ? undefined
-                  : () => {
-                      setFilter('all');
-                      setTripFilter(null);
-                    }
-              }
-            />
+            <View style={styles.emptyWrap}>
+              <EmptyState
+                icon={Receipt}
+                title={(rows ?? []).length === 0 ? 'No payments yet' : 'Nothing matches'}
+                message={
+                  (rows ?? []).length === 0
+                    ? 'Payments you make or receive on any trip show up here.'
+                    : 'No payment fits these filters. Try a different trip or filter.'
+                }
+                actionLabel={(rows ?? []).length === 0 ? undefined : 'Clear filters'}
+                onAction={
+                  (rows ?? []).length === 0
+                    ? undefined
+                    : () => {
+                        setFilter('all');
+                        setTripFilter(null);
+                      }
+                }
+              />
+            </View>
           )}
 
           {dayGroups.map((group) => (
@@ -337,7 +415,37 @@ export default function PaymentsScreen() {
         </View>
       </ScrollView>
 
-      <BottomSheet visible={!!detail} title="Payment details" onClose={() => setOpenKey(null)}>
+      <BottomSheet
+        visible={!!detail}
+        title="Payment details"
+        onClose={closeDetail}
+        overlay={
+          <>
+            <ExpenseDetailSheet
+              nested
+              expense={detailExpense}
+              onClose={() => setDetailExpenseId(null)}
+              members={detail?.members ?? []}
+              currency={detail?.currency ?? 'PHP'}
+              currentUserId={uid ?? ''}
+            />
+            <PhotoViewerSheet
+              uri={viewerUri}
+              uris={detail?.settlement.proofUrls}
+              onSelect={setViewerUri}
+              title="Proof of payment"
+              onClose={() => setViewerUri(null)}
+            />
+          </>
+        }
+        onOverlayRequestClose={
+          viewerUri
+            ? () => setViewerUri(null)
+            : detailExpense
+              ? () => setDetailExpenseId(null)
+              : undefined
+        }
+      >
         {detail && (
           <ScrollView
             contentContainerStyle={styles.detailBody}
@@ -409,17 +517,31 @@ export default function PaymentsScreen() {
               {!!detail.settlement.note && <Line label="Note" value={detail.settlement.note} />}
             </Card>
 
+            {activeCovers && (
+              <CoversList
+                title="Expenses this paid for"
+                owner={
+                  detail.settlement.from === uid ? 'your' : `${detail.fromName.split(' ')[0]}’s`
+                }
+                items={activeCovers}
+                currency={detail.currency}
+                empty="No expense shares: this was paid on top of what was owed."
+                onSelectExpenseId={activeExpenses.length > 0 ? setDetailExpenseId : undefined}
+              />
+            )}
+
             {!!detail.settlement.proofUrls?.length && (
               <>
                 <Text style={styles.label}>Proof of payment</Text>
                 <ScrollView
                   horizontal
                   showsHorizontalScrollIndicator={false}
+                  style={styles.proofScroll}
                   contentContainerStyle={styles.proofRow}
                 >
                   {detail.settlement.proofUrls.map((uri) => (
                     <Pressable key={uri} onPress={() => setViewerUri(uri)}>
-                      <Image source={{ uri }} style={styles.proofImage} contentFit="cover" />
+                      <SmartImage uri={uri} style={styles.proofImage} contentFit="cover" />
                     </Pressable>
                   ))}
                 </ScrollView>
@@ -430,7 +552,7 @@ export default function PaymentsScreen() {
               style={styles.openTrip}
               onPress={() => {
                 const id = detail.tripId;
-                setOpenKey(null);
+                closeDetail();
                 router.push(`/trips/${id}` as any);
               }}
             >
@@ -439,19 +561,6 @@ export default function PaymentsScreen() {
           </ScrollView>
         )}
       </BottomSheet>
-
-      <Modal
-        visible={!!viewerUri}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setViewerUri(null)}
-      >
-        <Pressable style={styles.viewer} onPress={() => setViewerUri(null)}>
-          {viewerUri && (
-            <Image source={{ uri: viewerUri }} style={styles.viewerImage} contentFit="contain" />
-          )}
-        </Pressable>
-      </Modal>
     </SafeAreaView>
   );
 }
@@ -474,13 +583,19 @@ const styles = themedStyles(() => ({
     gap: Spacing.two,
   },
   headerTitle: { fontFamily: 'PlusJakartaSans-Bold', fontSize: 22, color: BrandColors.primary },
-  scrollContent: { paddingBottom: 60, alignItems: 'center' },
+  scrollContent: { flexGrow: 1, paddingBottom: 60, alignItems: 'center' },
   container: {
+    flex: 1,
     width: '100%',
     maxWidth: MaxContentWidth,
     paddingTop: Spacing.three,
     paddingHorizontal: 25,
     gap: Spacing.three,
+  },
+  emptyWrap: {
+    flex: 1,
+    justifyContent: 'center',
+    alignItems: 'center',
   },
   totals: {
     backgroundColor: BrandColors.surfaceAlt,
@@ -496,6 +611,36 @@ const styles = themedStyles(() => ({
   label: { fontFamily: 'PlusJakartaSans-Regular', fontSize: 12, color: BrandColors.secondary },
   total: { fontFamily: 'PlusJakartaSans-Bold', fontSize: 18, color: BrandColors.primary },
   filters: { flexDirection: 'row', gap: Spacing.two },
+  paidBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: Spacing.three,
+    backgroundColor: BrandColors.surfaceAlt,
+    borderWidth: 1,
+    borderColor: BrandColors.border,
+    borderRadius: 15,
+    padding: Spacing.three,
+  },
+  paidBannerIcon: {
+    width: 36,
+    height: 36,
+    borderRadius: 11,
+    backgroundColor: BrandColors.infoBg,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  paidBannerText: { flex: 1, gap: 2 },
+  paidBannerTitle: {
+    fontFamily: 'PlusJakartaSans-Bold',
+    fontSize: 14,
+    color: BrandColors.primary,
+  },
+  paidBannerHint: {
+    fontFamily: 'PlusJakartaSans-Regular',
+    fontSize: 12,
+    color: BrandColors.secondary,
+  },
+  pressed: { opacity: 0.78 },
   dayGroup: { gap: Spacing.two },
   chip: {
     borderWidth: 1,
@@ -548,6 +693,7 @@ const styles = themedStyles(() => ({
     fontSize: 13,
     color: BrandColors.primary,
   },
+  proofScroll: { flexGrow: 0, flexShrink: 0 },
   proofRow: { gap: Spacing.two },
   proofImage: { width: 120, height: 120, borderRadius: 12 },
   openTrip: {

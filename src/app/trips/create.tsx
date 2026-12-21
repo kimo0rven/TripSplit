@@ -1,4 +1,5 @@
-import BackButton from '@/components/Button/back-button';
+import ScreenHeader from '@/components/ui/screen-header';
+import { useSafeBack } from '@/hooks/use-safe-back';
 import PrimaryButton from '@/components/Button/primary-button';
 import Avatar from '@/components/ui/avatar';
 import PlanDrafts, { type DraftPlan } from '@/components/trip/plan-drafts';
@@ -12,6 +13,7 @@ import { DEFAULT_TRIP_ICON } from '@/constants/trip-icons';
 import { BrandColors, MaxContentWidth, Spacing } from '@/constants/theme';
 import { fetchUserFriends } from '@/services/Firebase/friendService';
 import { createTrip } from '@/services/Firebase/tripService';
+import { getUserData } from '@/services/Firebase/userService';
 import { newId } from '@/services/offline/offlineStore';
 import { uploadItineraryPhoto } from '@/services/Supabase/receiptService';
 import { useAuth } from '@/services/Firebase/useAuth';
@@ -19,7 +21,7 @@ import { FriendProfile } from '@/types/friends';
 import { parseAmount } from '@/utils/money';
 import { useRouter } from 'expo-router';
 import { Check, UserPlus } from 'lucide-react-native';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
@@ -37,6 +39,7 @@ const DEFAULT_CURRENCY = 'PHP';
 export default function CreateTripScreen() {
   const router = useRouter();
   const { currentUser } = useAuth();
+  const goBack = useSafeBack('/trips');
 
   const [name, setName] = useState('');
   const [icon, setIcon] = useState(DEFAULT_TRIP_ICON);
@@ -52,25 +55,37 @@ export default function CreateTripScreen() {
   const [loadingFriends, setLoadingFriends] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const currencyTouched = useRef(false);
 
   useEffect(() => {
-    const loadFriends = async () => {
+    let active = true;
+    const loadInitial = async () => {
       if (!currentUser?.uid) {
-        setLoadingFriends(false);
+        if (active) setLoadingFriends(false);
         return;
       }
 
       try {
-        const data = await fetchUserFriends(currentUser.uid);
+        const [data, profile] = await Promise.all([
+          fetchUserFriends(currentUser.uid),
+          getUserData(currentUser.uid).catch(() => null),
+        ]);
+        if (!active) return;
         setFriends(data);
+        if (profile?.currency && !currencyTouched.current) {
+          setCurrency(profile.currency);
+        }
       } catch (err) {
         console.error('Failed to load friends:', err);
       } finally {
-        setLoadingFriends(false);
+        if (active) setLoadingFriends(false);
       }
     };
 
-    loadFriends();
+    loadInitial();
+    return () => {
+      active = false;
+    };
   }, [currentUser?.uid]);
 
   const toggleFriend = (id: string) => {
@@ -157,12 +172,7 @@ export default function CreateTripScreen() {
       style={styles.flex}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     >
-      <View style={styles.header}>
-        <View style={styles.backWrapper}>
-          <BackButton onPress={() => router.back()} />
-        </View>
-        <Text style={styles.headerTitle}>New Trip</Text>
-      </View>
+      <ScreenHeader title="New Trip" onBack={goBack} />
 
       <ScrollView
         contentContainerStyle={styles.scrollContent}
@@ -204,7 +214,10 @@ export default function CreateTripScreen() {
 
           <CurrencyField
             value={currency}
-            onChange={setCurrency}
+            onChange={(next) => {
+              currencyTouched.current = true;
+              setCurrency(next);
+            }}
             hint={
               <Text style={styles.sectionHint}>
                 What the trip’s amounts are kept in. Expenses paid in another currency can still be
@@ -262,7 +275,7 @@ export default function CreateTripScreen() {
                       style={[styles.friendRow, isSelected && styles.friendRowSelected]}
                       onPress={() => toggleFriend(friend.id)}
                     >
-                      <Avatar name={friend.fullname} size={40} />
+                      <Avatar name={friend.fullname} size={40} photoURL={friend.photoURL} />
                       <View style={styles.friendInfo}>
                         <Text style={styles.friendName} numberOfLines={1}>
                           {friend.fullname}
@@ -272,7 +285,7 @@ export default function CreateTripScreen() {
                         </Text>
                       </View>
                       <View style={[styles.checkbox, isSelected && styles.checkboxSelected]}>
-                        {isSelected && <Check size={16} color={BrandColors.background} />}
+                        {isSelected && <Check size={16} color={BrandColors.onBrand} />}
                       </View>
                     </Pressable>
                   );
@@ -289,7 +302,7 @@ export default function CreateTripScreen() {
           title={saving ? 'Creating…' : 'Create trip'}
           onPress={handleCreate}
           buttonColor={BrandColors.base50}
-          textColor={BrandColors.primary}
+          textColor={BrandColors.onBrand}
           borderColor={BrandColors.base50}
           borderWidth={0}
           disabled={!name.trim() || !startDate || saving}

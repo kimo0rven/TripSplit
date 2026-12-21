@@ -2,7 +2,7 @@ import { BrandColors, Spacing } from '@/constants/theme';
 import { useOffline } from '@/services/offline/OfflineProvider';
 import { CloudOff, RefreshCw } from 'lucide-react-native';
 import { useEffect, useRef, useState } from 'react';
-import { Animated, Easing, Pressable, Text, View } from 'react-native';
+import { Animated, Easing, Platform, Pressable, Text, View } from 'react-native';
 import { themedStyles } from '@/constants/themed-styles';
 
 /**
@@ -13,10 +13,10 @@ import { themedStyles } from '@/constants/themed-styles';
  * "is my data on the server yet?" and "can I make it send now?".
  */
 export default function SyncStatusCard() {
-  const { online, pendingWrites, rejectedWrites, syncing, forceSync } = useOffline();
+  const { online, pendingWrites, pendingPhotos, rejectedWrites, syncing, forceSync } = useOffline();
   const [note, setNote] = useState<string | null>(null);
 
-  const spin = useRef(new Animated.Value(0)).current;
+  const [spin] = useState(() => new Animated.Value(0));
   const noteTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // The button's icon turns while a sync runs, so the press is visibly doing
@@ -32,7 +32,7 @@ export default function SyncStatusCard() {
         toValue: 1,
         duration: 900,
         easing: Easing.linear,
-        useNativeDriver: true,
+        useNativeDriver: Platform.OS !== 'web',
       }),
     );
 
@@ -78,14 +78,19 @@ export default function SyncStatusCard() {
     showNote('Everything is up to date.');
   };
 
+  const photoNote =
+    pendingPhotos > 0
+      ? ` (including ${pendingPhotos} ${pendingPhotos === 1 ? 'photo' : 'photos'})`
+      : '';
+
   const statusTitle = !online ? 'You are offline' : pendingWrites > 0 ? 'Saving…' : 'Online';
 
   const statusMessage = !online
     ? pendingWrites > 0
-      ? `${pendingWrites} ${pendingWrites === 1 ? 'change is' : 'changes are'} saved and will be sent when you are back online.`
+      ? `${pendingWrites} ${pendingWrites === 1 ? 'change is' : 'changes are'} saved${photoNote} and will be sent when you are back online.`
       : 'Showing the copy saved on this phone.'
     : pendingWrites > 0
-      ? `${pendingWrites} ${pendingWrites === 1 ? 'change is' : 'changes are'} waiting to be sent.`
+      ? `${pendingWrites} ${pendingWrites === 1 ? 'change is' : 'changes are'} waiting to be sent${photoNote}.`
       : 'All your changes are saved to the server.';
 
   const tone = !online

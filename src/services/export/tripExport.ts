@@ -7,10 +7,19 @@ import {
   simplifyDebts,
 } from '@/utils/balance';
 import { formatDay, formatMoney, formatTime } from '@/utils/money';
-import { File, Paths } from 'expo-file-system';
+import { buildTripPdfBytes, PdfReportInput } from '@/utils/pdfReport';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { Directory, File, Paths } from 'expo-file-system';
 import * as Print from 'expo-print';
 import * as Sharing from 'expo-sharing';
 import { Platform } from 'react-native';
+
+const EXPORT_DIR_KEY = 'tripsplit:export-dir-uri';
+
+export interface ExportResult {
+  status: 'downloaded' | 'saved' | 'shared' | 'cancelled';
+  fileName: string;
+}
 
 export interface ExportData {
   tripName: string;
@@ -239,18 +248,129 @@ export const buildHtml = (data: ExportData): string => {
 const safeName = (value: string) =>
   value.replace(/[^a-z0-9]+/gi, '_').replace(/^_|_$/g, '') || 'trip';
 
-export const exportTripCsv = async (data: ExportData): Promise<void> => {
-  const csv = buildCsv(data);
+const buildPdfInput = (data: ExportData): PdfReportInput => {
+  const { members, expenses, settlements, currency } = data;
+  const fmt = (value: number) => formatMoney(value, currency);
+  const counted = settlements.filter(countsTowardBalance);
+  const balances = computeBalances(
+    members.map((member) => member.id),
+    expenses,
+    settlements,
+  );
+  const total = expenses.reduce((sum, expense) => sum + expense.amount, 0);
+  const toPay = simplifyDebts(balances, settlements);
+
+  return {
+    tripName: data.tripName,
+    summaryLine: `${members.length} members · ${expenses.length} expenses · total ${fmt(total)} · ${counted.length} payments counted`,
+    toPayRows: toPay.map((edge) => ({
+      label: `${nameOf(members, edge.from)} pays ${nameOf(members, edge.to)}`,
+      amount: fmt(edge.amount),
+    })),
+    balanceRows: balances.map((balance) => ({
+      member: nameOf(members, balance.memberId),
+      paid: fmt(balance.paid),
+      share: fmt(balance.owed),
+      net: `${balance.net >= 0 ? 'is owed ' : 'owes '}${fmt(Math.abs(balance.net))}`,
+    })),
+    expenseRows: expenses.map((expense) => ({
+      date:
+        formatDay(expense.spentOn) +
+        (expense.spentTime ? ` ${formatTime(expense.spentTime)}` : ''),
+      title: expense.title,
+      category: categoryLabel(expense.category),
+      paidBy: Object.keys(expense.paidBy ?? {})
+        .map((id) => nameOf(members, id))
+        .join(', '),
+      amount: fmt(expense.amount),
+    })),
+    paymentRows: settlements.map((settlement) => ({
+      date: formatDay(settlement.settledOn),
+      who: `${nameOf(members, settlement.from)} -> ${nameOf(members, settlement.to)}`,
+      how: `${settlement.isCash === true ? 'Cash' : settlement.method || 'Not cash'} · ${paymentStatus(settlement)}`,
+      amount: fmt(settlement.amount),
+    })),
+  };
+};
+
+/** Triggers a reliable direct file download in all desktop and mobile browsers. */
+function downloadBlobOnWeb(blob: Blob, fileName: string): void {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = fileName;
+  link.rel = 'noopener';
+  link.style.display = 'none';
+  document.body.appendChild(link);
+  link.click();
+  setTimeout(() => {
+    link.remove();
+    URL.revokeObjectURL(url);
+  }, 4000);
+}
+
+/**
+ * Writes a file directly to a user-selected Android folder (e.g. Downloads)
+ * via Storage Access Framework, remembering the folder for one-tap reuse.
+ */
+async function saveToAndroidDirectory(
+  fileName: string,
+  mimeType: string,
+  content: string | Uint8Array,
+): Promise<'saved' | 'cancelled' | 'unsupported'> {
+  if (Platform.OS !== 'android' || typeof Directory.pickDirectoryAsync !== 'function') {
+    return 'unsupported';
+  }
+
+  const writeInto = (dir: Directory) => {
+    const out = dir.createFile(fileName, mimeType);
+    out.write(content);
+  };
+
+  // Reuse previously approved folder for instant one-tap saves when permitted.
+  const savedUri = await AsyncStorage.getItem(EXPORT_DIR_KEY).catch(() => null);
+  if (savedUri) {
+    try {
+      writeInto(new Directory(savedUri));
+      return 'saved';
+    } catch {
+      await AsyncStorage.removeItem(EXPORT_DIR_KEY).catch(() => {});
+    }
+  }
+
+  let picked: Directory;
+  try {
+    picked = await Directory.pickDirectoryAsync();
+  } catch (err: any) {
+    const msg = String(err?.message ?? err ?? '').toLowerCase();
+    if (msg.includes('cancel') || msg.includes('abort') || msg.includes('dismiss')) {
+      return 'cancelled';
+    }
+    return 'unsupported';
+  }
+
+  try {
+    writeInto(picked);
+    await AsyncStorage.setItem(EXPORT_DIR_KEY, picked.uri).catch(() => {});
+    return 'saved';
+  } catch {
+    return 'unsupported';
+  }
+}
+
+export const exportTripCsv = async (data: ExportData): Promise<ExportResult> => {
+  const csv = '\uFEFF' + buildCsv(data);
   const fileName = safeName(data.tripName) + '_expenses.csv';
 
   if (Platform.OS === 'web') {
-    const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = fileName;
-    link.click();
-    URL.revokeObjectURL(url);
-    return;
+    downloadBlobOnWeb(new Blob([csv], { type: 'text/csv;charset=utf-8' }), fileName);
+    return { status: 'downloaded', fileName };
+  }
+
+  if (Platform.OS === 'android') {
+    const saved = await saveToAndroidDirectory(fileName, 'text/csv', csv);
+    if (saved === 'saved') return { status: 'saved', fileName };
+    if (saved === 'cancelled') return { status: 'cancelled', fileName };
   }
 
   const file = new File(Paths.cache, fileName);
@@ -258,16 +378,36 @@ export const exportTripCsv = async (data: ExportData): Promise<void> => {
   file.create();
   file.write(csv);
   await Sharing.shareAsync(file.uri, { mimeType: 'text/csv', dialogTitle: 'Export trip' });
+  return { status: 'shared', fileName };
 };
 
-export const exportTripPdf = async (data: ExportData): Promise<void> => {
-  const html = buildHtml(data);
+export const exportTripPdf = async (data: ExportData): Promise<ExportResult> => {
+  const fileName = safeName(data.tripName) + '_report.pdf';
 
   if (Platform.OS === 'web') {
-    await Print.printAsync({ html });
-    return;
+    const bytes = buildTripPdfBytes(buildPdfInput(data));
+    const buffer = bytes.buffer.slice(
+      bytes.byteOffset,
+      bytes.byteOffset + bytes.byteLength,
+    ) as ArrayBuffer;
+    downloadBlobOnWeb(new Blob([buffer], { type: 'application/pdf' }), fileName);
+    return { status: 'downloaded', fileName };
   }
 
+  const html = buildHtml(data);
   const { uri } = await Print.printToFileAsync({ html });
+
+  if (Platform.OS === 'android') {
+    try {
+      const pdfBytes = await new File(uri).bytes();
+      const saved = await saveToAndroidDirectory(fileName, 'application/pdf', pdfBytes);
+      if (saved === 'saved') return { status: 'saved', fileName };
+      if (saved === 'cancelled') return { status: 'cancelled', fileName };
+    } catch {
+      // Fall through to the share sheet if reading or writing directly fails.
+    }
+  }
+
   await Sharing.shareAsync(uri, { mimeType: 'application/pdf', dialogTitle: 'Export trip' });
+  return { status: 'shared', fileName };
 };

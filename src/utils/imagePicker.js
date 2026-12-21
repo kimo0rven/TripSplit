@@ -23,7 +23,7 @@ export async function takePhoto({ quality = 0.7 } = {}) {
     base64: false,
   });
 
-  return result.canceled ? {} : { asset: result.assets[0] };
+  return result.canceled || !result.assets?.length ? {} : { asset: result.assets[0] };
 }
 
 /** Opens the photo library and returns the chosen image. */
@@ -40,6 +40,6 @@ export async function pickImage({ includeBase64 = true, quality = 0.8, multiple 
     selectionLimit: multiple ? 10 : 1,
   });
 
-  if (result.canceled) return {};
+  if (result.canceled || !result.assets?.length) return {};
   return { asset: result.assets[0], assets: result.assets };
 }

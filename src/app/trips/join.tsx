@@ -1,4 +1,5 @@
-import BackButton from '@/components/Button/back-button';
+import ScreenHeader from '@/components/ui/screen-header';
+import { useSafeBack } from '@/hooks/use-safe-back';
 import PrimaryButton from '@/components/Button/primary-button';
 import JoinTripSheet from '@/components/trip/join-trip-sheet';
 import { TextField } from '@/components/ui/text-input-field';
@@ -31,11 +32,12 @@ export default function JoinTripScreen() {
    * Step one: look the code up without joining, so the person can see which
    * trip it is before they are added to it.
    */
-  const handleLookUp = async () => {
-    if (!code.trim() || joining) return;
+  const handleLookUp = async (overrideCode?: string) => {
+    const targetCode = (overrideCode ?? code).trim();
+    if (!targetCode || joining) return;
 
     if (!currentUser?.uid) {
-      await savePendingJoinCode(code);
+      await savePendingJoinCode(targetCode);
       router.replace('/auth/login');
       return;
     }
@@ -46,9 +48,9 @@ export default function JoinTripScreen() {
     // A code can only be looked up on the server. Offline, it is kept and
     // offered again on the dashboard once the phone is back online.
     if (!isConnected()) {
-      await savePendingJoinCode(code);
+      await savePendingJoinCode(targetCode);
       setSaved(
-        `You’re offline, so ${code.trim().toUpperCase()} was saved. Once you’re back online, it shows up on your dashboard to look up and join.`,
+        `You’re offline, so ${targetCode.toUpperCase()} was saved. Once you’re back online, it shows up on your dashboard to look up and join.`,
       );
       return;
     }
@@ -56,10 +58,9 @@ export default function JoinTripScreen() {
     setJoining(true);
 
     try {
-      const found = await fetchTripPreview(code);
+      const found = await fetchTripPreview(targetCode);
       if (!found) {
         setError('That invite code is not valid. Please check it and try again.');
-        setJoining(false);
         return;
       }
       setPreview(found);
@@ -71,39 +72,29 @@ export default function JoinTripScreen() {
     }
   };
 
-  // A code that came from a QR link is looked up straight away, so scanning a
-  // QR gets to the "join this trip?" question without typing or tapping.
-  const autoLookedUp = useRef(false);
+  // A code that came from a QR link is synced into the box and looked up
+  // straight away once signed in, including if another link arrives while mounted.
+  const autoLookedUp = useRef('');
   useEffect(() => {
-    const arrivedWithCode = (codeParam || '').trim().length > 0;
-    if (!arrivedWithCode || autoLookedUp.current) return;
+    const arrived = (codeParam || '').trim().toUpperCase();
+    if (!arrived) return;
+    setCode(arrived);
+    if (autoLookedUp.current === arrived) return;
     if (!currentUser?.uid) return;
 
-    autoLookedUp.current = true;
-    handleLookUp();
-    // handleLookUp only reads state that is settled by this point.
+    autoLookedUp.current = arrived;
+    void handleLookUp(arrived);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [codeParam, currentUser?.uid]);
 
-  const handleBack = () => {
-    if (router.canGoBack()) {
-      router.back();
-    } else {
-      router.replace(currentUser ? '/dashboard' : '/');
-    }
-  };
+  const handleBack = useSafeBack(currentUser ? '/dashboard' : '/');
 
   return (
     <KeyboardAvoidingView
       style={styles.flex}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     >
-      <View style={styles.header}>
-        <View style={styles.backWrapper}>
-          <BackButton onPress={handleBack} />
-        </View>
-        <Text style={styles.headerTitle}>Join a Trip</Text>
-      </View>
+      <ScreenHeader title="Join a Trip" onBack={handleBack} />
 
       <View style={styles.content}>
         <View style={styles.iconWrapper}>
@@ -129,9 +120,9 @@ export default function JoinTripScreen() {
 
         <PrimaryButton
           title={joining ? 'Checking…' : !currentUser?.uid ? 'Sign in to join' : 'Find trip'}
-          onPress={handleLookUp}
+          onPress={() => void handleLookUp()}
           buttonColor={BrandColors.base50}
-          textColor={BrandColors.primary}
+          textColor={BrandColors.onBrand}
           borderColor={BrandColors.base50}
           borderWidth={0}
           disabled={!code.trim() || joining}

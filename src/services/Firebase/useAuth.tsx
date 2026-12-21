@@ -50,14 +50,23 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [mustVerifyEmail, setMustVerifyEmail] = useState(false);
 
   useEffect(() => {
+    let active = true;
+    let eventId = 0;
+
     const unsubscribe = onAuthStateChanged(auth, (user) => {
+      const id = ++eventId;
       setCurrentUser(user);
       setMustVerifyEmail(mustVerify(user));
-      syncVerifiedToken(user);
-      setLoading(false);
+      void syncVerifiedToken(user).finally(() => {
+        if (!active || id !== eventId) return;
+        setLoading(false);
+      });
     });
 
-    return () => unsubscribe();
+    return () => {
+      active = false;
+      unsubscribe();
+    };
   }, []);
 
   const refreshUser = useCallback(async () => {

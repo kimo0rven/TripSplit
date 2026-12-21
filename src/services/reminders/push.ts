@@ -115,7 +115,7 @@ export async function registerPushToken(
       projectId ? { projectId } : undefined,
     );
     // Kept private: only the server reads it, to send this person pushes.
-    const stored = await readPath('userPrivate/' + userId + '/pushToken');
+    const stored = await readPath('userPrivate/' + userId + '/pushToken', { preferCache: false });
     if (stored !== data) await writeUpdates({ ['userPrivate/' + userId + '/pushToken']: data });
     await AsyncStorage.setItem(PHONE_TOKEN_KEY, data).catch(() => {});
     return 'granted';

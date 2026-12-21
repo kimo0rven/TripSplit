@@ -239,40 +239,116 @@ const pushNotice = async (from: string, to: string, noticeId: string) => {
     }),
   });
   const result = await response.json().catch(() => ({}));
-  if (result?.data?.details?.error === 'DeviceNotRegistered') {
+  const ticket = Array.isArray(result?.data) ? result.data[0] : result?.data;
+  if (ticket?.details?.error === 'DeviceNotRegistered') {
     await db(`userPrivate/${to}/pushToken`, 'PUT', null).catch(() => null);
   }
-  if (!response.ok || result?.data?.status === 'error') {
-    console.warn('Expo refused a push:', JSON.stringify(result?.data ?? result));
+  if (!response.ok || ticket?.status === 'error') {
+    console.warn('Expo refused a push:', JSON.stringify(ticket ?? result));
     return 'inbox';
   }
   return 'pushed';
 };
 
+const isValidStoragePath = (parts: string[]) => {
+  if (parts.length < 2 || parts.length > 4) return false;
+  if (parts.some((part) => !SAFE_SEGMENT.test(part) || part === '.' || part === '..')) return false;
+  const fileName = parts[parts.length - 1];
+  return ALLOWED_IMAGE_EXT.test(fileName);
+};
+
 /**
  * Validates that a storage path is a safe image path belonging either to the
  * caller's own folder (`<uid>/...`) or to a trip the caller is a member of.
+ * Note photos live under `notes/<tripId>/<noteKey>/<file>` (4 segments).
  * Only `itinerary/<newTripId>/<file>` may upload before the trip record exists
  * (during trip creation); `receipts/` and `notes/` always require membership.
  */
 const mayWrite = async (uid: string, path: string) => {
   const parts = path.split('/');
-  if (parts.length < 2 || parts.length > 3) return false;
-  if (parts.some((part) => !SAFE_SEGMENT.test(part) || part === '.' || part === '..')) return false;
-  const fileName = parts[parts.length - 1];
-  if (!ALLOWED_IMAGE_EXT.test(fileName)) return false;
+  if (!isValidStoragePath(parts)) return false;
 
-  if (parts[0] === uid) return true;
-  if (parts.length === 3 && ['receipts', 'itinerary', 'notes'].includes(parts[0])) {
+  if (parts[0] === uid && parts.length === 2) return true;
+  const isTripFolder =
+    (parts.length === 3 && ['receipts', 'itinerary', 'notes'].includes(parts[0])) ||
+    (parts.length === 4 && parts[0] === 'notes');
+  if (isTripFolder) {
     const tripId = parts[1];
     const member = await db(`trips/${tripId}/members/${uid}/id`);
     if (member !== null) return true;
     // Only itinerary photos may be uploaded just before a brand-new trip is written.
-    if (parts[0] === 'itinerary') {
+    if (parts[0] === 'itinerary' && parts.length === 3) {
       const createdBy = await db(`trips/${tripId}/createdBy`);
       return createdBy === null;
     }
   }
+  return false;
+};
+
+/**
+ * Checks whether two users share at least one trip (used to guard payment QR
+ * renewal so only trip-mates can renew another person's payment QR link).
+ */
+const shareATrip = async (uid: string, otherUid: string, tripIdHint = ''): Promise<boolean> => {
+  if (tripIdHint && /^[A-Za-z0-9_-]{1,64}$/.test(tripIdHint)) {
+    const [callerMember, otherMember] = await Promise.all([
+      db(`trips/${tripIdHint}/members/${uid}/id`),
+      db(`trips/${tripIdHint}/members/${otherUid}/id`),
+    ]);
+    if (callerMember !== null && otherMember !== null) return true;
+  }
+
+  const userTrips = (await db(`userTrips/${uid}`)) as Record<string, unknown> | null;
+  const tripIds = Object.keys(userTrips || {}).slice(0, 40);
+  for (let i = 0; i < tripIds.length; i += 8) {
+    const batch = tripIds.slice(i, i + 8);
+    const checks = await Promise.all(
+      batch.map((tripId) => db(`trips/${tripId}/members/${otherUid}/id`).catch(() => null)),
+    );
+    if (checks.some((value) => value !== null)) return true;
+  }
+  return false;
+};
+
+/**
+ * Validates that the caller may obtain a fresh signed read link for `path`.
+ * - Own files (`<uid>/<file>`): always allowed.
+ * - Trip files (`receipts/`, `itinerary/`, `notes/`): requires trip membership
+ *   (plus the brand-new itinerary creation exception matching `mayWrite`).
+ * - Another user's payment QR (`<otherUid>/pay-qr-<file>`): requires sharing a trip.
+ * - Another user's profile avatar (`<otherUid>/<file>`): allowed for any signed-in
+ *   user when that user exists (matches `users/$uid` read rules in RTDB).
+ */
+const mayRead = async (uid: string, path: string, tripIdHint = '') => {
+  const parts = path.split('/');
+  if (!isValidStoragePath(parts)) return false;
+
+  if (parts[0] === uid && parts.length === 2) return true;
+
+  const isTripFolder =
+    (parts.length === 3 && ['receipts', 'itinerary', 'notes'].includes(parts[0])) ||
+    (parts.length === 4 && parts[0] === 'notes');
+  if (isTripFolder) {
+    const tripId = parts[1];
+    const member = await db(`trips/${tripId}/members/${uid}/id`);
+    if (member !== null) return true;
+    if (parts[0] === 'itinerary' && parts.length === 3) {
+      const createdBy = await db(`trips/${tripId}/createdBy`);
+      return createdBy === null;
+    }
+    return false;
+  }
+
+  if (parts.length === 2) {
+    const ownerUid = parts[0];
+    const fileName = parts[1];
+    if (fileName.startsWith('pay-qr-')) {
+      return shareATrip(uid, ownerUid, tripIdHint);
+    }
+    const userExists = (await db(`users/${ownerUid}`)) !== null;
+    return userExists;
+  }
+
   return false;
 };
 
@@ -346,9 +422,13 @@ Deno.serve(async (request: Request) => {
     if (route === '/push/test' && request.method === 'POST') {
       const uid = await caller(request);
       const body = await request.json().catch(() => ({}) as Record<string, unknown>);
+      const storedToken = String((await db(`userPrivate/${uid}/pushToken`)) || '').trim();
+      const requestedToken = String(body.token || '').trim();
+      // Only allow sending a test push to the user's own registered token (or a
+      // freshly obtained valid Expo push token matching the caller's device).
       const token =
-        String(body.token || '').trim() ||
-        String((await db(`userPrivate/${uid}/pushToken`)) || '').trim();
+        storedToken ||
+        (/^ExponentPushToken\[[A-Za-z0-9_-]{8,128}\]$/.test(requestedToken) ? requestedToken : '');
       if (!token) {
         return json(request, 400, {
           ok: false,
@@ -400,13 +480,17 @@ Deno.serve(async (request: Request) => {
       const uid = await caller(request);
       const body = await request.json().catch(() => ({}) as Record<string, unknown>);
       const path = String(body.path || '');
-      if (!(await mayWrite(uid, path))) {
-        return json(request, 403, { ok: false, error: 'That file is not yours to share.' });
+      const tripIdHint = String(body.tripId || '');
+      if (!(await mayRead(uid, path, tripIdHint))) {
+        return json(request, 403, { ok: false, error: 'You don’t have access to that file.' });
       }
       const signed = await storageApi(`object/sign/${STORAGE_BUCKET}/${objectPath(path)}`, {
         method: 'POST',
         body: JSON.stringify({ expiresIn: linkTtlFor(path) }),
       });
+      if (!signed?.signedURL) {
+        return json(request, 502, { ok: false, error: 'Storage gave no read link.' });
+      }
       return json(request, 200, { ok: true, url: `${SUPABASE_URL}/storage/v1${signed.signedURL}` });
     }
 

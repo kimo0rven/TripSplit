@@ -1,4 +1,5 @@
-import BackButton from '@/components/Button/back-button';
+import ScreenHeader from '@/components/ui/screen-header';
+import { useSafeBack } from '@/hooks/use-safe-back';
 import PrimaryButton from '@/components/Button/primary-button';
 import Avatar from '@/components/ui/avatar';
 import ConfirmDialog from '@/components/ui/confirm-dialog';
@@ -16,6 +17,7 @@ import {
 import { useAuth } from '@/services/Firebase/useAuth';
 import { FriendProfile } from '@/types/friends';
 import { buildTripQr } from '@/utils/qr';
+import * as Clipboard from 'expo-clipboard';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import {
   Check,
@@ -28,7 +30,7 @@ import {
   ShieldCheck,
   UserPlus,
 } from 'lucide-react-native';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   KeyboardAvoidingView,
@@ -44,6 +46,7 @@ import { themedStyles } from '@/constants/themed-styles';
 export default function InviteMembersScreen() {
   const router = useRouter();
   const { tripId } = useLocalSearchParams<{ tripId: string }>();
+  const goBack = useSafeBack(tripId ? `/trips/${tripId}` : '/dashboard');
   const { currentUser } = useAuth();
 
   const [friends, setFriends] = useState<FriendProfile[]>([]);
@@ -67,6 +70,14 @@ export default function InviteMembersScreen() {
 
   const [search, setSearch] = useState('');
   const [qrOpen, setQrOpen] = useState(false);
+  const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(
+    () => () => {
+      if (copyTimer.current) clearTimeout(copyTimer.current);
+    },
+    [],
+  );
 
   const load = useCallback(async () => {
     if (!currentUser?.uid || !tripId) {
@@ -130,15 +141,13 @@ export default function InviteMembersScreen() {
     if (!inviteCode) return;
 
     try {
-      // A browser has a clipboard API; a phone does not, so there we share the
-      // text instead and let the person paste it where they like.
-      if (Platform.OS === 'web' && typeof navigator !== 'undefined' && navigator.clipboard) {
-        await navigator.clipboard.writeText(inviteCode);
-        setCopied(true);
-        setTimeout(() => setCopied(false), 2000);
-        return;
-      }
-      await shareInvite();
+      await Clipboard.setStringAsync(inviteCode);
+      setCopied(true);
+      if (copyTimer.current) clearTimeout(copyTimer.current);
+      copyTimer.current = setTimeout(() => {
+        copyTimer.current = null;
+        setCopied(false);
+      }, 2000);
     } catch {
       // Clipboard permissions can be refused; sharing is the fallback.
       await shareInvite();
@@ -226,12 +235,7 @@ export default function InviteMembersScreen() {
       style={styles.flex}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     >
-      <View style={styles.header}>
-        <View style={styles.backWrapper}>
-          <BackButton onPress={() => router.back()} />
-        </View>
-        <Text style={styles.headerTitle}>Invite Members</Text>
-      </View>
+      <ScreenHeader title="Invite Members" onBack={goBack} />
 
       <ScrollView
         contentContainerStyle={styles.scrollContent}
@@ -270,7 +274,7 @@ export default function InviteMembersScreen() {
                   {requireApproval
                     ? isOwner
                       ? 'You approve each person who uses this code.'
-                      : 'The owner approves each person who uses this code.'
+                      : 'The host approves each person who uses this code.'
                     : 'Anyone with this code joins straight away.'}
                 </Text>
               </View>
@@ -378,7 +382,7 @@ export default function InviteMembersScreen() {
                       </View>
                     ) : isAsked ? (
                       <View style={styles.addedBadge}>
-                        <Text style={styles.addedText}>Waiting for owner</Text>
+                        <Text style={styles.addedText}>Waiting for host</Text>
                       </View>
                     ) : (
                       <Pressable
@@ -406,7 +410,7 @@ export default function InviteMembersScreen() {
           title="Done"
           onPress={() => router.replace(`/trips/${tripId}` as any)}
           buttonColor={BrandColors.base50}
-          textColor={BrandColors.primary}
+          textColor={BrandColors.onBrand}
           borderColor={BrandColors.base50}
           borderWidth={0}
         />

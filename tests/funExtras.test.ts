@@ -32,6 +32,11 @@ test('a reaction is added for whoever tapped it', () => {
 
 test('tapping the same face twice removes the reaction', () => {
   assert.deepEqual(toggleReaction({ '🔥': ['a'] }, '🔥', 'a'), {});
+  // Un-reacting must leave other people's reactions intact.
+  assert.deepEqual(toggleReaction({ '🔥': ['a', 'b'], '😂': ['c'] }, '🔥', 'a'), {
+    '🔥': ['b'],
+    '😂': ['c'],
+  });
 });
 
 test('one reaction per person: a new face moves the old one', () => {

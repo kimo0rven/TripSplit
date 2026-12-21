@@ -1,6 +1,6 @@
 import { FieldLabel } from '@/components/ui/choice-chips';
 import { BrandColors, Spacing } from '@/constants/theme';
-import { Image } from 'expo-image';
+import SmartImage from '@/components/ui/smart-image';
 import { Camera, Images, Trash2 } from 'lucide-react-native';
 import { Pressable, ScrollView, Text, View } from 'react-native';
 import { themedStyles } from '@/constants/themed-styles';
@@ -23,11 +23,11 @@ export default function ReceiptPicker({
     <View style={styles.group}>
       <FieldLabel>{label}</FieldLabel>
       {uris.length > 0 && (
-        <ScrollView horizontal showsHorizontalScrollIndicator={false}>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.stripScroll}>
           <View style={styles.receiptStrip}>
             {uris.map((uri, index) => (
               <View key={`${uri}-${index}`} style={styles.receiptPreview}>
-                <Image source={{ uri }} style={styles.receiptImage} contentFit="cover" />
+                <SmartImage uri={uri} style={styles.receiptImage} contentFit="cover" />
                 <Pressable style={styles.receiptRemove} onPress={() => onRemove(index)}>
                   <Trash2 size={14} color={BrandColors.background} />
                   <Text style={styles.receiptRemoveText}>Remove</Text>
@@ -103,6 +103,10 @@ const styles = themedStyles(() => ({
     fontFamily: 'PlusJakartaSans-Medium',
     fontSize: 11,
     color: BrandColors.background,
+  },
+  stripScroll: {
+    flexGrow: 0,
+    flexShrink: 0,
   },
   receiptStrip: {
     flexDirection: 'row',

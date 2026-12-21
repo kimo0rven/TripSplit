@@ -1,23 +1,32 @@
 import Avatar from '@/components/ui/avatar';
-import BackButton from '@/components/Button/back-button';
+import ScreenHeader from '@/components/ui/screen-header';
+import { useSafeBack } from '@/hooks/use-safe-back';
 import EmptyState from '@/components/ui/empty-state';
 import ErrorState from '@/components/ui/error-state';
 import ListSkeleton from '@/components/ui/list-skeleton';
 import { BrandColors, MaxContentWidth, Spacing } from '@/constants/theme';
 import { fetchTrip } from '@/services/Firebase/tripService';
 import { useAuth } from '@/services/Firebase/useAuth';
+import { useLivePaths } from '@/hooks/use-live-paths';
 import { createNote, fetchNotes } from '@/services/Firebase/noteService';
 import { TripNote } from '@/types/expenses';
 import { Trip, TripMember } from '@/types/trips';
 import { dayHeading } from '@/utils/money';
 import { shortName } from '@/utils/format';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useLocalSearchParams } from 'expo-router';
 import { MessagesSquare, ImagePlus, Send, X } from 'lucide-react-native';
-import { Image } from 'expo-image';
+import SmartImage from '@/components/ui/smart-image';
 import { NOTE_PHOTO_LIMIT, canUploadPhotos } from '@/utils/funExtras';
 import { isConnected } from '@/services/offline/offlineStore';
+import {
+  canQueuePhotosOffline,
+  isOfflinePhotoError,
+  queuePhotoUpload,
+  usePendingPhotosMap,
+} from '@/services/offline/photoQueue';
 import { pickImage } from '@/utils/imagePicker';
 import { uploadNotePhoto } from '@/services/Supabase/receiptService';
+import { buildFileName } from '@/services/Supabase/uploadFile';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Dimensions,
@@ -85,9 +94,9 @@ interface NoteGroup {
  * bottom where the composer sits.
  */
 export default function TripNotesScreen() {
-  const router = useRouter();
   const { tripId } = useLocalSearchParams<{ tripId: string }>();
   const { currentUser } = useAuth();
+  const goBack = useSafeBack(tripId ? `/trips/${tripId}` : '/dashboard');
 
   const [trip, setTrip] = useState<Trip | null>(null);
   const [notes, setNotes] = useState<TripNote[]>([]);
@@ -112,9 +121,12 @@ export default function TripNotesScreen() {
   const loadedOnce = useRef(false);
   const scrollRef = useRef<ScrollView>(null);
   const jumpedToEnd = useRef(false);
+  const nearBottomRef = useRef(true);
+  const prevNoteCountRef = useRef(0);
 
   const currentUserId = currentUser?.uid ?? '';
   const insets = useSafeAreaInsets();
+  const pendingPhotosByNote = usePendingPhotosMap('notes', tripId);
 
   /**
    * How much of the screen the keyboard is covering.
@@ -158,6 +170,22 @@ export default function TripNotesScreen() {
   useEffect(() => {
     load();
   }, [load]);
+
+  // Live chat updates while this notes screen is open.
+  useLivePaths(tripId ? [`trips/${tripId}/notes`] : [], () => {
+    void load();
+  });
+
+  // Smoothly scroll to newly arrived messages when the user is already near the bottom.
+  useEffect(() => {
+    const prev = prevNoteCountRef.current;
+    prevNoteCountRef.current = notes.length;
+    if (prev > 0 && notes.length > prev && nearBottomRef.current) {
+      requestAnimationFrame(() => {
+        scrollRef.current?.scrollToEnd({ animated: true });
+      });
+    }
+  }, [notes.length]);
 
   // Pull to refresh: its own spinner, so the conversation never blanks.
   const onRefresh = useCallback(async () => {
@@ -235,29 +263,33 @@ export default function TripNotesScreen() {
     setSendError('');
 
     try {
-      /*
-        Photos go to cloud storage, which has no offline queue. Rather than
-        hang forever in a dead zone, the note text is sent on its own and the
-        photos are set aside with a plain warning.
-      */
       let photoUrls: string[] | undefined;
       let photoWarning = '';
+      const photosToQueue: string[] = [];
       const gate = canUploadPhotos(isConnected());
 
       if (photos.length > 0 && !gate.ok) {
-        photoWarning = gate.reason;
+        if (canQueuePhotosOffline()) {
+          // On mobile, keep the photos locally and upload them automatically on reconnect.
+          photosToQueue.push(...photos);
+          photoWarning =
+            photos.length === 1
+              ? 'Note saved! Your photo will upload once you are back online.'
+              : `Note saved! Your ${photos.length} photos will upload once you are back online.`;
+        } else {
+          photoWarning = gate.reason;
+        }
         photoUrls = undefined;
       } else if (photos.length > 0) {
-        /*
-          An upload that fails drops its photo rather than the whole note. The
-          words someone typed must not be thrown away because a picture did not
-          make it, so the note posts and the warning says what was left out.
-        */
         const uploaded = await Promise.all(
           photos.map(async (uri, index) => {
             try {
               return await uploadNotePhoto(uri, tripId, tripId + '-' + index);
             } catch (err) {
+              if (canQueuePhotosOffline() && isOfflinePhotoError(err)) {
+                photosToQueue.push(uri);
+                return null;
+              }
               console.error('A note photo could not be uploaded:', err);
               return null;
             }
@@ -266,7 +298,12 @@ export default function TripNotesScreen() {
 
         const kept = uploaded.filter((uri): uri is string => !!uri);
         photoUrls = kept.length > 0 ? kept : undefined;
-        if (kept.length < photos.length) {
+        if (photosToQueue.length > 0) {
+          photoWarning =
+            photosToQueue.length === 1
+              ? 'Note saved! 1 photo will upload once you are back online.'
+              : `Note saved! ${photosToQueue.length} photos will upload once you are back online.`;
+        } else if (kept.length < photos.length) {
           photoWarning =
             kept.length === 0
               ? 'The note was posted, but its photo could not be uploaded.'
@@ -275,6 +312,14 @@ export default function TripNotesScreen() {
       }
 
       const note = await createNote(tripId, text, currentUserId, photoUrls);
+      for (const localUri of photosToQueue) {
+        await queuePhotoUpload({
+          localUri,
+          storagePath: `notes/${tripId}/${note.id}/${buildFileName(localUri)}`,
+          recordPath: `trips/${tripId}/notes/${note.id}`,
+          field: 'photoUrls',
+        }).catch((err) => console.warn('Could not queue offline note photo:', err));
+      }
       setNotes((previous) => [...previous, note]);
       setDraft('');
       setPhotos([]);
@@ -295,10 +340,12 @@ export default function TripNotesScreen() {
       return;
     }
 
-    const gate = canUploadPhotos(isConnected());
-    if (!gate.ok) {
-      setSendError(gate.reason);
-      return;
+    if (!canQueuePhotosOffline()) {
+      const gate = canUploadPhotos(isConnected());
+      if (!gate.ok) {
+        setSendError(gate.reason);
+        return;
+      }
     }
 
     try {
@@ -321,22 +368,27 @@ export default function TripNotesScreen() {
 
   return (
     <View style={[styles.flex, { paddingBottom: keyboardHeight }]}>
-      <View style={[styles.header, { paddingTop: insets.top + Spacing.two }]}>
-        <View style={[styles.backWrapper, { top: insets.top + 2 }]}>
-          <BackButton onPress={() => router.back()} />
-        </View>
-        <Text style={styles.headerTitle}>Notes</Text>
-        {!!trip && (
-          <Text style={styles.headerSub} numberOfLines={1}>
-            {shortName(trip.name)} · {notes.length} {notes.length === 1 ? 'note' : 'notes'}
-          </Text>
-        )}
-      </View>
+      <ScreenHeader
+        title="Notes"
+        subtitle={
+          trip
+            ? `${shortName(trip.name)} · ${notes.length} ${notes.length === 1 ? 'note' : 'notes'}`
+            : undefined
+        }
+        onBack={goBack}
+      />
 
       <ScrollView
         ref={scrollRef}
         contentContainerStyle={styles.scrollContent}
         onContentSizeChange={handleContentSize}
+        onScroll={(event) => {
+          const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
+          const distanceFromBottom =
+            contentSize.height - (contentOffset.y + layoutMeasurement.height);
+          nearBottomRef.current = distanceFromBottom < 120;
+        }}
+        scrollEventThrottle={120}
         showsVerticalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
@@ -396,24 +448,38 @@ export default function TripNotesScreen() {
                         >
                           <Text style={[styles.body, mine && styles.bodyMine]}>{note.body}</Text>
 
-                          {!!note.photoUrls?.length && (
-                            <View style={styles.notePhotos}>
-                              {note.photoUrls.map((uri, photoIndex) => (
-                                <Pressable
-                                  key={`${uri}-${photoIndex}`}
-                                  onPress={() => setViewing(uri)}
-                                  accessibilityRole="imagebutton"
-                                  accessibilityLabel="Open this note's photo"
-                                >
-                                  <Image
-                                    source={{ uri }}
-                                    style={styles.notePhoto}
-                                    contentFit="cover"
-                                  />
-                                </Pressable>
-                              ))}
-                            </View>
-                          )}
+                          {(() => {
+                            const queued = pendingPhotosByNote[note.id] ?? [];
+                            const allPhotos = [
+                              ...(note.photoUrls ?? []).map((uri) => ({ uri, queued: false })),
+                              ...queued.map((uri) => ({ uri, queued: true })),
+                            ];
+                            if (allPhotos.length === 0) return null;
+                            return (
+                              <View style={styles.notePhotos}>
+                                {allPhotos.map((entry, photoIndex) => (
+                                  <Pressable
+                                    key={`${entry.uri}-${photoIndex}`}
+                                    onPress={() => setViewing(entry.uri)}
+                                    style={styles.notePhotoWrap}
+                                    accessibilityRole="imagebutton"
+                                    accessibilityLabel="Open this note's photo"
+                                  >
+                                    <SmartImage
+                                      uri={entry.uri}
+                                      style={styles.notePhoto}
+                                      contentFit="cover"
+                                    />
+                                    {entry.queued && (
+                                      <View style={styles.queuedBadge}>
+                                        <Text style={styles.queuedBadgeText}>Queued</Text>
+                                      </View>
+                                    )}
+                                  </Pressable>
+                                ))}
+                              </View>
+                            );
+                          })()}
                           <Text
                             style={[styles.clock, mine ? styles.clockMine : styles.clockTheirs]}
                           >
@@ -478,7 +544,7 @@ export default function TripNotesScreen() {
           <View style={styles.photoStrip}>
             {photos.map((uri, index) => (
               <View key={`${uri}-${index}`} style={styles.photoPreviewWrap}>
-                <Image source={{ uri }} style={styles.photoPreview} contentFit="cover" />
+                <SmartImage uri={uri} style={styles.photoPreview} contentFit="cover" />
                 <Pressable
                   style={styles.photoRemove}
                   onPress={() => setPhotos((previous) => previous.filter((_, i) => i !== index))}
@@ -506,7 +572,7 @@ export default function TripNotesScreen() {
       >
         <Pressable style={styles.viewer} onPress={() => setViewing(null)}>
           {!!viewing && (
-            <Image source={{ uri: viewing }} style={styles.viewerImage} contentFit="contain" />
+            <SmartImage uri={viewing} style={styles.viewerImage} contentFit="contain" />
           )}
           <Text style={styles.viewerClose}>Close</Text>
         </Pressable>
@@ -614,11 +680,30 @@ const styles = themedStyles(() => ({
     gap: Spacing.one,
     marginTop: Spacing.one,
   },
+  notePhotoWrap: {
+    position: 'relative',
+  },
   notePhoto: {
     width: 96,
     height: 96,
     borderRadius: 10,
     backgroundColor: BrandColors.inputField,
+  },
+  queuedBadge: {
+    position: 'absolute',
+    left: 4,
+    right: 4,
+    bottom: 4,
+    backgroundColor: 'rgba(0, 0, 0, 0.72)',
+    borderRadius: 6,
+    paddingHorizontal: 5,
+    paddingVertical: 2,
+    alignItems: 'center',
+  },
+  queuedBadgeText: {
+    fontFamily: 'PlusJakartaSans-SemiBold',
+    fontSize: 9,
+    color: '#FFFFFF',
   },
   photoButton: {
     width: 38,
@@ -721,6 +806,6 @@ const styles = themedStyles(() => ({
     marginTop: Spacing.three,
     fontFamily: 'PlusJakartaSans-SemiBold',
     fontSize: 14,
-    color: BrandColors.background,
+    color: '#FFFFFF',
   },
 }));

@@ -2,9 +2,9 @@ import { BrandColors, Spacing } from '@/constants/theme';
 import { fetchTripPayDetails } from '@/services/Firebase/payDetailsService';
 import { formatPayNumber, PayMethod, payMethodTitle } from '@/utils/payDetails';
 import * as Clipboard from 'expo-clipboard';
-import { Image } from 'expo-image';
+import SmartImage from '@/components/ui/smart-image';
 import { Check, Copy, QrCode, X } from 'lucide-react-native';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 import { themedStyles } from '@/constants/themed-styles';
 
@@ -25,6 +25,8 @@ interface PayToCardProps {
   onLoaded?: (methods: PayMethod[]) => void;
   /** Says "you" instead of the name in the empty message, for your own accounts. */
   isYou?: boolean;
+  /** Opens a QR photo inside the parent BottomSheet's stacked overlay instead of a sibling Modal. */
+  onOpenQr?: (uri: string, title: string) => void;
 }
 
 /**
@@ -42,23 +44,39 @@ export function PayToCard({
   onSelect,
   onLoaded,
   isYou,
+  onOpenQr,
 }: PayToCardProps) {
   const [methods, setMethods] = useState<PayMethod[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [copiedId, setCopiedId] = useState('');
   const [qr, setQr] = useState('');
+  const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(
+    () => () => {
+      if (copyTimer.current) clearTimeout(copyTimer.current);
+    },
+    [],
+  );
 
   useEffect(() => {
     let active = true;
     setMethods([]);
     setLoaded(false);
     if (tripId && payeeId) {
-      fetchTripPayDetails(tripId, payeeId).then((found) => {
-        if (!active) return;
-        setMethods(found);
-        setLoaded(true);
-        onLoaded?.(found);
-      });
+      fetchTripPayDetails(tripId, payeeId)
+        .then((found) => {
+          if (!active) return;
+          setMethods(found);
+          setLoaded(true);
+          onLoaded?.(found);
+        })
+        .catch(() => {
+          if (!active) return;
+          setMethods([]);
+          setLoaded(true);
+          onLoaded?.([]);
+        });
     }
     return () => {
       active = false;
@@ -82,7 +100,11 @@ export function PayToCard({
     try {
       await Clipboard.setStringAsync(method.number.replace(/\s+/g, ''));
       setCopiedId(method.id);
-      setTimeout(() => setCopiedId(''), 1500);
+      if (copyTimer.current) clearTimeout(copyTimer.current);
+      copyTimer.current = setTimeout(() => {
+        copyTimer.current = null;
+        setCopiedId('');
+      }, 1500);
     } catch (err) {
       console.warn('Could not copy:', err);
     }
@@ -128,7 +150,14 @@ export function PayToCard({
               {!!method.qrUrl && (
                 <Pressable
                   style={styles.button}
-                  onPress={() => setQr(method.qrUrl ?? '')}
+                  onPress={() => {
+                    const url = method.qrUrl ?? '';
+                    if (onOpenQr) {
+                      onOpenQr(url, `${payeeLabel}’s ${payMethodTitle(method)} QR`);
+                    } else {
+                      setQr(url);
+                    }
+                  }}
                   accessibilityRole="button"
                   accessibilityLabel={`Show ${payeeLabel}'s ${payMethodTitle(method)} QR`}
                 >
@@ -167,7 +196,7 @@ export function PayToCard({
         <View style={styles.backdrop}>
           <Pressable style={StyleSheet.absoluteFill} onPress={() => setQr('')} accessible={false} />
           <View style={styles.qrCard}>
-            <Image source={{ uri: qr }} style={styles.qrImage} contentFit="contain" />
+            <SmartImage uri={qr} tripId={tripId} style={styles.qrImage} contentFit="contain" />
             <Pressable
               style={styles.close}
               onPress={() => setQr('')}

@@ -1,4 +1,5 @@
 import BackButton from '@/components/Button/back-button';
+import { useSafeBack } from '@/hooks/use-safe-back';
 import EmptyState from '@/components/ui/empty-state';
 import ErrorState from '@/components/ui/error-state';
 import ListSkeleton from '@/components/ui/list-skeleton';
@@ -189,6 +190,7 @@ function NoticeRow({ notice, index, clearingAll, onOpen, onDismissed }: NoticeRo
 export default function NotificationsScreen() {
   const router = useRouter();
   const { currentUser } = useAuth();
+  const goBack = useSafeBack('/dashboard');
   const uid = currentUser?.uid ?? '';
   const [notices, setNotices] = useState<Notice[] | null>(null);
   const [failed, setFailed] = useState(false);
@@ -196,12 +198,28 @@ export default function NotificationsScreen() {
   const [clearingAll, setClearingAll] = useState(false);
   const [emptyOpacity] = useState(() => new Animated.Value(1));
   const clearTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const prevCount = useRef<number | null>(null);
 
   useEffect(() => {
     return () => {
       if (clearTimer.current) clearTimeout(clearTimer.current);
     };
   }, []);
+
+  // Fade the empty state in smoothly when the list transitions from non-empty to empty.
+  useEffect(() => {
+    const count = notices === null ? null : notices.length;
+    if (prevCount.current !== null && prevCount.current > 0 && count === 0) {
+      emptyOpacity.setValue(0);
+      Animated.timing(emptyOpacity, {
+        toValue: 1,
+        duration: 240,
+        easing: Easing.out(Easing.quad),
+        useNativeDriver: false,
+      }).start();
+    }
+    prevCount.current = count;
+  }, [notices, emptyOpacity]);
 
   const load = useCallback(async () => {
     if (!uid) return;
@@ -236,25 +254,19 @@ export default function NotificationsScreen() {
   const open = (notice: Notice) => {
     if (clearingAll) return;
     markRead(uid, notice.id).catch(() => {});
-    if (notice.type === 'friendRequests') router.push('/friends' as any);
-    else if (notice.tripId) router.push(('/trips/' + notice.tripId) as any);
+    if (notice.type === 'friendRequests' || notice.type === 'friendAccepted') {
+      router.push('/friends' as any);
+    } else if (notice.tripId) {
+      router.push(('/trips/' + notice.tripId) as any);
+    }
   };
 
   const finishRemove = (id: string) => {
-    setNotices((list) => {
-      const next = (list ?? []).filter((n) => n.id !== id);
-      if (next.length === 0) {
-        emptyOpacity.setValue(0);
-        Animated.timing(emptyOpacity, {
-          toValue: 1,
-          duration: 240,
-          easing: Easing.out(Easing.quad),
-          useNativeDriver: false,
-        }).start();
-      }
-      return next;
+    setNotices((list) => (list ?? []).filter((n) => n.id !== id));
+    dismissNotice(uid, id).catch((error) => {
+      console.warn('Could not dismiss:', error);
+      void load();
     });
-    dismissNotice(uid, id).catch((error) => console.warn('Could not dismiss:', error));
   };
 
   const clearAll = () => {
@@ -263,26 +275,32 @@ export default function NotificationsScreen() {
     if (!all.length) return;
 
     setClearingAll(true);
-    clearNotices(uid, all).catch((error) => console.warn('Could not clear:', error));
+    const clearPromise = clearNotices(uid, all);
 
     const totalMs = Math.min((all.length - 1) * 45, 270) + 230;
-    clearTimer.current = setTimeout(() => {
-      emptyOpacity.setValue(0);
-      setNotices([]);
-      setClearingAll(false);
-      Animated.timing(emptyOpacity, {
-        toValue: 1,
-        duration: 240,
-        easing: Easing.out(Easing.quad),
-        useNativeDriver: false,
-      }).start();
-    }, totalMs);
+    const animDelay = new Promise<void>((resolve) => {
+      clearTimer.current = setTimeout(() => {
+        clearTimer.current = null;
+        resolve();
+      }, totalMs);
+    });
+
+    Promise.all([clearPromise, animDelay])
+      .then(() => {
+        setNotices([]);
+        setClearingAll(false);
+      })
+      .catch((error) => {
+        console.warn('Could not clear:', error);
+        setClearingAll(false);
+        void load();
+      });
   };
 
   return (
     <SafeAreaView style={styles.flex} edges={['top']}>
       <View style={styles.header}>
-        <BackButton onPress={() => router.back()} />
+        <BackButton onPress={goBack} />
         <Text style={styles.headerTitle}>Notifications</Text>
         {!!notices?.length && (
           <Pressable onPress={clearAll} disabled={clearingAll} accessibilityRole="button">
@@ -302,7 +320,7 @@ export default function NotificationsScreen() {
           ) : notices === null ? (
             <ListSkeleton rows={4} />
           ) : notices.length === 0 ? (
-            <Animated.View style={{ opacity: emptyOpacity }}>
+            <Animated.View style={[styles.emptyWrap, { opacity: emptyOpacity }]}>
               <EmptyState
                 icon={Bell}
                 title="You're all caught up"
@@ -346,8 +364,9 @@ const styles = themedStyles(() => ({
   },
   clear: { fontFamily: 'PlusJakartaSans-Medium', fontSize: 14, color: BrandColors.secondary },
   clearDisabled: { opacity: 0.4 },
-  scroll: { paddingHorizontal: Spacing.four, paddingBottom: Spacing.five },
-  container: { width: '100%', maxWidth: MaxContentWidth, alignSelf: 'center' },
+  scroll: { flexGrow: 1, paddingHorizontal: Spacing.four, paddingBottom: Spacing.five },
+  container: { flex: 1, width: '100%', maxWidth: MaxContentWidth, alignSelf: 'center' },
+  emptyWrap: { flex: 1, justifyContent: 'center', alignItems: 'center' },
   rowWrap: { position: 'relative', marginBottom: Spacing.two },
   dismissSpace: { width: 16, height: 16 },
   dismiss: { position: 'absolute', top: Spacing.three, right: Spacing.three },

@@ -29,7 +29,8 @@ export const toAmount = (cents: number): number => Math.round(cents) / 100;
 export const centsToInput = (cents: number): string => (Math.round(cents) / 100).toFixed(2);
 
 export const formatMoney = (amount: number, currency: string = 'PHP'): string => {
-  const value = Number.isFinite(amount) ? amount : 0;
+  const raw = Number.isFinite(amount) ? amount : 0;
+  const value = Math.abs(raw) < 0.005 ? 0 : raw;
 
   try {
     return new Intl.NumberFormat('en-PH', {
@@ -54,10 +55,16 @@ export const formatMoneyShort = (amount: number, currency: string = 'PHP'): stri
     { limit: 1_000, suffix: 'k' },
   ];
 
-  for (const unit of units) {
+  for (let i = 0; i < units.length; i += 1) {
+    const unit = units[i];
     if (Math.abs(value) >= unit.limit) {
-      const scaled = value / unit.limit;
-      return `${currency || ''} ${scaled.toFixed(1).replace(/\.0$/, '')}${unit.suffix}`.trim();
+      let scaled = Math.round((value / unit.limit) * 10) / 10;
+      let suffix = unit.suffix;
+      if (Math.abs(scaled) >= 1000 && i > 0) {
+        scaled = Math.round((value / units[i - 1].limit) * 10) / 10;
+        suffix = units[i - 1].suffix;
+      }
+      return `${currency || ''} ${scaled.toFixed(1).replace(/\.0$/, '')}${suffix}`.trim();
     }
   }
 
@@ -156,7 +163,8 @@ export const formatTime = (time?: string): string => {
   const match = /^(\d{1,2}):(\d{2})$/.exec((time || '').trim());
   if (!match) return '';
   const hours = Number(match[1]);
-  if (hours > 23) return '';
+  const minutes = Number(match[2]);
+  if (hours > 23 || minutes > 59) return '';
 
   const suffix = hours >= 12 ? 'PM' : 'AM';
   const shown = hours % 12 === 0 ? 12 : hours % 12;

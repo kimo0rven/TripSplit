@@ -20,6 +20,7 @@ import {
   Pencil,
   Receipt,
   Settings,
+  ShoppingBag,
   Wallet,
   type LucideIcon,
 } from 'lucide-react-native';
@@ -188,6 +189,15 @@ export default function ProfileScreen() {
               }
               warn={!!summary && summary.payAccounts === 0}
               onPress={() => router.push('/profile/pay-details' as any)}
+            />
+            <MenuRow
+              icon={ShoppingBag}
+              tint={BrandColors.info}
+              tintBg={BrandColors.infoBg}
+              label="Items you paid"
+              hint="Expenses and receipt items you paid for"
+              onPress={() => router.push('/profile/paid-items' as any)}
+              divider
             />
             <MenuRow
               icon={Receipt}

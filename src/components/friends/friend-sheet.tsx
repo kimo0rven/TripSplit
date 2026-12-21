@@ -210,7 +210,7 @@ export default function FriendSheet({
                 ? 'Pay opens the settle-up form for that trip, where you can pay in full or in part.'
                 : debts.length === 0
                   ? 'Balances come from the trips you share, so they update as soon as an expense or a payment is added.'
-                  : `Only ${firstName} can record a payment, because you are the one being paid back.`}
+                  : `${firstName} owes you — open the trip’s Balances tab to send a reminder or record a payment you received.`}
             </Text>
           </View>
         )}
@@ -221,7 +221,7 @@ export default function FriendSheet({
             title={choosingTrip && payable.length > 1 ? 'Pick a trip above' : 'Pay'}
             onPress={handlePay}
             buttonColor={BrandColors.base50}
-            textColor={BrandColors.primary}
+            textColor={BrandColors.onBrand}
             borderColor={BrandColors.base50}
             borderWidth={0}
             disabled={loading || !!error || payable.length === 0}

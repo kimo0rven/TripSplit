@@ -1,6 +1,6 @@
 import Avatar from '@/components/ui/avatar';
 import { Card, HelperText } from '@/components/ui/card';
-import { BrandColors, Spacing, isDarkTheme } from '@/constants/theme';
+import { BrandColors, Spacing } from '@/constants/theme';
 import { fetchGuesses, saveGuess } from '@/services/Firebase/funService';
 import { saveErrorMessage } from '@/services/offline/offlineStore';
 import { TripMember } from '@/types/trips';
@@ -228,12 +228,7 @@ export default function GuessCard({
                       : `${formatMoney(entry.distance, currency)} off`}
                   </Text>
                 </View>
-                {won && (
-                  <Trophy
-                    size={15}
-                    color={isDarkTheme() ? BrandColors.onBrand : BrandColors.base700}
-                  />
-                )}
+                {won && <Trophy size={15} color={BrandColors.base700} />}
                 <Text style={styles.guess}>{formatMoney(entry.guess, currency)}</Text>
               </View>
             );
@@ -332,7 +327,7 @@ const styles = themedStyles(() => ({
     paddingHorizontal: Spacing.two,
   },
   rowWon: {
-    backgroundColor: BrandColors.base200,
+    backgroundColor: BrandColors.tint200,
   },
   body: {
     flex: 1,

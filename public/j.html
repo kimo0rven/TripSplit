@@ -127,12 +127,20 @@
         var codeEl = document.getElementById('code');
         var openEl = document.getElementById('open');
         var webEl = document.getElementById('web');
+        var downloadEl = document.getElementById('download');
         var introEl = document.getElementById('intro');
-        var isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent);
+        var hintEl = document.getElementById('hint');
+        var ua = navigator.userAgent || '';
+        var isAndroid = /Android/i.test(ua);
+        var isIOS =
+          /iPad|iPhone|iPod/.test(ua) ||
+          (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 
         if (!code) {
           introEl.textContent = 'This link is missing its invite code.';
           openEl.style.display = 'none';
+          if (!isAndroid && downloadEl) downloadEl.style.display = 'none';
+          webEl.className = 'button';
           webEl.textContent = 'Open Web App';
           webEl.setAttribute('href', '/');
           return;
@@ -145,8 +153,19 @@
         openEl.setAttribute('href', appLink);
         webEl.setAttribute('href', webLink);
 
-        if (isIOS) {
-          introEl.textContent = 'Use the web app on iPhone to join this trip.';
+        if (!isAndroid) {
+          openEl.style.display = 'none';
+          if (downloadEl) downloadEl.style.display = 'none';
+          webEl.className = 'button';
+          webEl.textContent = 'Join on Web';
+          introEl.textContent = isIOS
+            ? 'Join this trip right in Safari — you can also add TripSplit to your Home Screen.'
+            : 'Open this invite in your browser to join the trip.';
+          if (hintEl) {
+            hintEl.textContent = isIOS
+              ? 'Tip: tap Share → Add to Home Screen in Safari to use TripSplit like an app.'
+              : 'Sign in or create a free account on TripSplit Web to join.';
+          }
           return;
         }
 
@@ -157,6 +176,11 @@
           if (jumped || document.hidden) return;
           jumped = true;
           window.location.href = appLink;
+          setTimeout(function () {
+            if (!document.hidden) {
+              introEl.textContent = 'Tap below to open the app, join on web, or download the APK.';
+            }
+          }, 1500);
         }
 
         setTimeout(tryOpen, 250);

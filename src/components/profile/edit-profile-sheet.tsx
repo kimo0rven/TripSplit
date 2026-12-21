@@ -69,7 +69,12 @@ export default function EditProfileSheet({ visible, onClose, onSaved }: EditProf
     try {
       await saveProfile({ fullname, photoUri, removePhoto });
       // The sign-in profile is edited in place, so re-read it for the screens.
-      await currentUser?.reload();
+      // A transient reload failure shouldn't discard a save that already landed.
+      try {
+        await currentUser?.reload();
+      } catch (reloadErr) {
+        console.warn('Could not reload auth profile after save:', reloadErr);
+      }
       onSaved?.();
       onClose();
     } catch (err: any) {
@@ -94,7 +99,7 @@ export default function EditProfileSheet({ visible, onClose, onSaved }: EditProf
             title={saving ? 'Saving…' : 'Save changes'}
             onPress={handleSave}
             buttonColor={BrandColors.base50}
-            textColor={BrandColors.primary}
+            textColor={BrandColors.onBrand}
             borderColor={BrandColors.base50}
             borderWidth={0}
             disabled={saving}
@@ -137,7 +142,7 @@ export default function EditProfileSheet({ visible, onClose, onSaved }: EditProf
         )}
 
         <TextField
-          title="Full name"
+          title="Name"
           placeholder="Your name"
           value={fullname}
           onChangeText={setFullname}

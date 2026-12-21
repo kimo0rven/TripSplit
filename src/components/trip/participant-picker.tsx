@@ -36,7 +36,8 @@ export default function ParticipantPicker({
     <View style={styles.row}>
       {members.map((member) => {
         const on = selectedIds.includes(member.id);
-        const label = member.id === currentUserId ? `${member.fullname} (you)` : member.fullname;
+        const isMine = Boolean(currentUserId && member.id === currentUserId);
+        const label = isMine ? `${member.fullname} (you)` : member.fullname;
         return (
           <Pressable
             key={member.id}
@@ -47,12 +48,16 @@ export default function ParticipantPicker({
             accessibilityState={{ checked: on }}
             accessibilityLabel={label}
           >
-            <View style={[styles.ring, on && styles.ringOn]}>
+            <View style={[styles.ring, on && styles.ringOn, on && isMine && styles.ringMine]}>
               <Avatar name={member.fullname} size={AVATAR_SIZE} photoURL={member.photoURL} />
             </View>
             {on && (
-              <View style={styles.tick}>
-                <Check size={11} color={BrandColors.background} strokeWidth={3} />
+              <View style={[styles.tick, isMine && styles.tickMine]}>
+                <Check
+                  size={11}
+                  color={isMine ? BrandColors.onBrand : BrandColors.background}
+                  strokeWidth={3}
+                />
               </View>
             )}
           </Pressable>
@@ -82,6 +87,9 @@ const styles = themedStyles(() => ({
   ringOn: {
     borderColor: BrandColors.primary,
   },
+  ringMine: {
+    borderColor: BrandColors.base50,
+  },
   tick: {
     position: 'absolute',
     right: 0,
@@ -92,5 +100,8 @@ const styles = themedStyles(() => ({
     backgroundColor: BrandColors.primary,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  tickMine: {
+    backgroundColor: BrandColors.base50,
   },
 }));

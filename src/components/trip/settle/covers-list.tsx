@@ -1,8 +1,8 @@
 import { BrandColors, Spacing } from '@/constants/theme';
 import { formatDay, formatMoney } from '@/utils/money';
 import type { CoveredShare } from '@/utils/coverage';
-import { Receipt } from 'lucide-react-native';
-import { StyleSheet, Text, View } from 'react-native';
+import { ChevronRight, Receipt } from 'lucide-react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { themedStyles } from '@/constants/themed-styles';
 
 interface CoversListProps {
@@ -13,6 +13,8 @@ interface CoversListProps {
   currency: string;
   /** Shown when the payment pays for no expense share. */
   empty?: string;
+  /** Optional tap handler to open an expense's detail sheet stacked on top. */
+  onSelectExpenseId?: (expenseId: string) => void;
 }
 
 /** Rows shown before the rest are counted as "and N more". */
@@ -23,7 +25,14 @@ const MAX_ROWS = 6;
  * not always the one who paid the bill: this shows the payer's own shares the
  * money goes to, oldest first.
  */
-export function CoversList({ title, owner, items, currency, empty }: CoversListProps) {
+export function CoversList({
+  title,
+  owner,
+  items,
+  currency,
+  empty,
+  onSelectExpenseId,
+}: CoversListProps) {
   if (!items.length && !empty) return null;
   const shown = items.slice(0, MAX_ROWS);
   const more = items.length - shown.length;
@@ -38,15 +47,11 @@ export function CoversList({ title, owner, items, currency, empty }: CoversListP
         <View style={styles.card}>
           {shown.map((item, index) => {
             const part = item.covered < item.share - 0.004;
-            return (
-              <View
-                key={item.expenseId}
-                style={[styles.row, index > 0 && styles.rowBorder]}
-                accessible
-                accessibilityLabel={`${item.title}, ${formatDay(item.spentOn)}: ${money(item.covered)}${
-                  part ? ` of ${owner} ${money(item.share)} share` : ', whole share'
-                }`}
-              >
+            const a11yLabel = `${item.title}, ${formatDay(item.spentOn)}: ${money(item.covered)}${
+              part ? ` of ${owner} ${money(item.share)} share` : ', whole share'
+            }`;
+            const rowBody = (
+              <>
                 <View style={styles.icon}>
                   <Receipt size={14} color={BrandColors.secondary} />
                 </View>
@@ -62,6 +67,31 @@ export function CoversList({ title, owner, items, currency, empty }: CoversListP
                   </Text>
                 </View>
                 <Text style={styles.amount}>{money(item.covered)}</Text>
+                {!!onSelectExpenseId && <ChevronRight size={15} color={BrandColors.secondary} />}
+              </>
+            );
+            return onSelectExpenseId ? (
+              <Pressable
+                key={item.expenseId}
+                style={({ pressed }) => [
+                  styles.row,
+                  index > 0 && styles.rowBorder,
+                  pressed && styles.pressed,
+                ]}
+                onPress={() => onSelectExpenseId(item.expenseId)}
+                accessibilityRole="button"
+                accessibilityLabel={a11yLabel}
+              >
+                {rowBody}
+              </Pressable>
+            ) : (
+              <View
+                key={item.expenseId}
+                style={[styles.row, index > 0 && styles.rowBorder]}
+                accessible
+                accessibilityLabel={a11yLabel}
+              >
+                {rowBody}
               </View>
             );
           })}
@@ -93,6 +123,7 @@ const styles = themedStyles(() => ({
     paddingVertical: Spacing.two,
   },
   rowBorder: { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: BrandColors.border },
+  pressed: { opacity: 0.72 },
   icon: {
     width: 28,
     height: 28,

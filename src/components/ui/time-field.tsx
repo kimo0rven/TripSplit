@@ -57,19 +57,26 @@ interface TimeFieldProps {
  */
 export default function TimeField({ value, onChange, label = 'Time' }: TimeFieldProps) {
   const [open, setOpen] = useState(false);
-  const parts = toParts(value);
+  const [draft, setDraft] = useState<TimeParts>(() => toParts(value));
   const hasTime = /^\d{1,2}:\d{2}$/.test((value || '').trim());
 
-  const apply = (next: Partial<TimeParts>) => {
-    onChange(toValue({ ...parts, ...next }));
+  const openPicker = () => {
+    setDraft(toParts(value));
+    setOpen(true);
   };
+
+  const apply = (next: Partial<TimeParts>) => {
+    setDraft((prev) => ({ ...prev, ...next }));
+  };
+
+  const draftValue = toValue(draft);
 
   return (
     <>
       {/* The same tile as the day picker, so the two can sit side by side. */}
       <Pressable
         style={({ pressed }) => [styles.tile, open && styles.tileOpen, pressed && styles.pressed]}
-        onPress={() => setOpen(true)}
+        onPress={openPicker}
         accessibilityRole="button"
         accessibilityLabel={
           hasTime ? `${label}: ${formatTime(value)}. Change` : `${label}: pick a time`
@@ -106,16 +113,16 @@ export default function TimeField({ value, onChange, label = 'Time' }: TimeField
               <View style={styles.stepper}>
                 <Pressable
                   style={styles.stepButton}
-                  onPress={() => apply({ hour: wrap(parts.hour, 1, 12, -1) })}
+                  onPress={() => apply({ hour: wrap(draft.hour, 1, 12, -1) })}
                   hitSlop={6}
                   accessibilityLabel="One hour earlier"
                 >
                   <Minus size={16} color={BrandColors.primary} />
                 </Pressable>
-                <Text style={styles.stepValue}>{`${parts.hour}`.padStart(2, '0')}</Text>
+                <Text style={styles.stepValue}>{`${draft.hour}`.padStart(2, '0')}</Text>
                 <Pressable
                   style={styles.stepButton}
-                  onPress={() => apply({ hour: wrap(parts.hour, 1, 12, 1) })}
+                  onPress={() => apply({ hour: wrap(draft.hour, 1, 12, 1) })}
                   hitSlop={6}
                   accessibilityLabel="One hour later"
                 >
@@ -129,16 +136,16 @@ export default function TimeField({ value, onChange, label = 'Time' }: TimeField
               <View style={styles.stepper}>
                 <Pressable
                   style={styles.stepButton}
-                  onPress={() => apply({ minute: wrap(parts.minute, 0, 59, -MINUTE_STEP) })}
+                  onPress={() => apply({ minute: wrap(draft.minute, 0, 59, -MINUTE_STEP) })}
                   hitSlop={6}
                   accessibilityLabel="Five minutes earlier"
                 >
                   <Minus size={16} color={BrandColors.primary} />
                 </Pressable>
-                <Text style={styles.stepValue}>{`${parts.minute}`.padStart(2, '0')}</Text>
+                <Text style={styles.stepValue}>{`${draft.minute}`.padStart(2, '0')}</Text>
                 <Pressable
                   style={styles.stepButton}
-                  onPress={() => apply({ minute: wrap(parts.minute, 0, 59, MINUTE_STEP) })}
+                  onPress={() => apply({ minute: wrap(draft.minute, 0, 59, MINUTE_STEP) })}
                   hitSlop={6}
                   accessibilityLabel="Five minutes later"
                 >
@@ -151,7 +158,7 @@ export default function TimeField({ value, onChange, label = 'Time' }: TimeField
               <Text style={styles.pickerLabel}>AM or PM</Text>
               <View style={styles.meridiemGroup}>
                 {(['AM', 'PM'] as Meridiem[]).map((option) => {
-                  const isOn = parts.meridiem === option;
+                  const isOn = draft.meridiem === option;
                   return (
                     <Pressable
                       key={option}
@@ -180,10 +187,14 @@ export default function TimeField({ value, onChange, label = 'Time' }: TimeField
                   <Text style={styles.clearText}>No time</Text>
                 </Pressable>
               )}
-              <Pressable style={styles.doneButton} onPress={() => setOpen(false)}>
-                <Text style={styles.doneText}>
-                  {hasTime ? `Done · ${formatTime(value)}` : 'Done'}
-                </Text>
+              <Pressable
+                style={styles.doneButton}
+                onPress={() => {
+                  onChange(draftValue);
+                  setOpen(false);
+                }}
+              >
+                <Text style={styles.doneText}>Done · {formatTime(draftValue)}</Text>
               </Pressable>
             </View>
           </View>

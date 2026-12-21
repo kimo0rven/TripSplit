@@ -4,7 +4,7 @@ import { BrandColors, Spacing } from '@/constants/theme';
 import { TripMember } from '@/types/trips';
 import { wheelLanding } from '@/utils/fun';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { PanResponder, Pressable, Text, View } from 'react-native';
+import { PanResponder, Platform, Pressable, Text, View } from 'react-native';
 import Animated, {
   Easing,
   runOnJS,
@@ -32,6 +32,10 @@ const LIGHTS = 24;
 const MAX_FACES = 8;
 /** A flick slower than this, in degrees per millisecond, just turns the wheel by hand. */
 const FLICK = 0.25;
+const WHEEL_NAME_FONT =
+  Platform.OS === 'web'
+    ? 'PlusJakartaSans-Bold, -apple-system, BlinkMacSystemFont, sans-serif'
+    : 'PlusJakartaSans-Bold';
 
 interface WheelProps {
   members: TripMember[];
@@ -44,6 +48,22 @@ interface WheelProps {
   setSpinning: (value: boolean) => void;
   /** Picks the winner. Passed in so a test can make the draw predictable. */
   draw: () => TripMember | null;
+  /** Disables spinning (e.g. when elimination mode has a final survivor). */
+  disabled?: boolean;
+  /** Optional custom button label when not spinning. */
+  buttonLabel?: string;
+  /** Optional member avatar shown in the center hub (e.g. final survivor). */
+  hubMember?: TripMember | null;
+  /**
+   * Optional hook invoked right before a spin starts. Return `true` to
+   * intercept the spin (e.g. to remove a pending eliminated slice first) and
+   * then pass a new `queuedSpin` on the next render to launch the spin cleanly.
+   */
+  onBeforeSpin?: (options: { direction?: 1 | -1; speed?: number }) => boolean;
+  /** Triggers an immediate spin after `onBeforeSpin` updated `members`. */
+  queuedSpin?: { id: number; direction?: 1 | -1; speed?: number } | null;
+  /** Increment to clear the current landed highlight (e.g. on Undo / Reset). */
+  resetHighlightKey?: number;
 }
 
 /** A point on a circle, with 0 degrees at the top and angles going clockwise. */
@@ -91,11 +111,18 @@ export default function SpinWheel({
   spinning,
   setSpinning,
   draw,
+  disabled = false,
+  buttonLabel,
+  hubMember,
+  onBeforeSpin,
+  queuedSpin,
+  resetHighlightKey = 0,
 }: WheelProps) {
   const reduceMotion = useReducedMotion();
   const rotation = useSharedValue(0);
   const pointerTilt = useSharedValue(0);
-  const [landedId, setLandedId] = useState<string | null>(null);
+  const [landedState, setLandedState] = useState<{ id: string; key: number } | null>(null);
+  const landedId = landedState && landedState.key === resetHighlightKey ? landedState.id : null;
   const count = members.length;
   const slice = count > 0 ? 360 / count : 360;
   const colours = useMemo(() => sliceColours(count), [count]);
@@ -106,16 +133,19 @@ export default function SpinWheel({
   const settle = useCallback(
     (winner: TripMember) => {
       setSpinning(false);
-      setLandedId(winner.id);
+      setLandedState({ id: winner.id, key: resetHighlightKey });
       onSettle(winner);
     },
-    [onSettle, setSpinning],
+    [onSettle, resetHighlightKey, setSpinning],
   );
 
   /** Draws a winner and turns the wheel to them. */
   const spin = useCallback(
-    (options: { direction?: 1 | -1; speed?: number } = {}) => {
-      if (spinning || count === 0) return;
+    (options: { direction?: 1 | -1; speed?: number; skipBeforeSpin?: boolean } = {}) => {
+      if (spinning || disabled || count === 0) return;
+      if (!options.skipBeforeSpin && onBeforeSpin?.({ direction: options.direction, speed: options.speed })) {
+        return;
+      }
       const winner = draw();
       if (!winner) return;
 
@@ -134,7 +164,7 @@ export default function SpinWheel({
       });
 
       onSpinStart?.();
-      setLandedId(null);
+      setLandedState(null);
       setSpinning(true);
 
       if (reduceMotion) {
@@ -149,6 +179,7 @@ export default function SpinWheel({
         { duration: 3600 + turns * 260, easing: Easing.bezier(0.12, 0.65, 0.12, 1) },
         (finished) => {
           if (finished) runOnJS(settle)(winner);
+          else runOnJS(setSpinning)(false);
         },
       );
       // A button spin winds back a little first; a flick is already moving.
@@ -166,8 +197,10 @@ export default function SpinWheel({
     },
     [
       count,
+      disabled,
       draw,
       members,
+      onBeforeSpin,
       onSpinStart,
       reduceMotion,
       rotation,
@@ -211,12 +244,26 @@ export default function SpinWheel({
       event.nativeEvent.pageY - origin.current.y,
     );
   const spinRef = useRef(spin);
-  const spinningRef = useRef(spinning);
+  const canDragRef = useRef(!spinning && !disabled && count > 1);
+  const lastQueuedSpinId = useRef(0);
   // Kept in step after each render; the React Compiler forbids writing refs while rendering.
   useEffect(() => {
     spinRef.current = spin;
-    spinningRef.current = spinning;
+    canDragRef.current = !spinning && !disabled && count > 1;
   });
+
+  useEffect(() => {
+    if (!queuedSpin || queuedSpin.id === lastQueuedSpinId.current) return;
+    lastQueuedSpinId.current = queuedSpin.id;
+    const frame = requestAnimationFrame(() => {
+      spinRef.current({
+        direction: queuedSpin.direction,
+        speed: queuedSpin.speed,
+        skipBeforeSpin: true,
+      });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [queuedSpin]);
 
   const pan = useMemo(
     () =>
@@ -227,7 +274,7 @@ export default function SpinWheel({
           return false;
         },
         onMoveShouldSetPanResponderCapture: (_, gesture) =>
-          !spinningRef.current && Math.abs(gesture.dx) + Math.abs(gesture.dy) > 8,
+          canDragRef.current && Math.abs(gesture.dx) + Math.abs(gesture.dy) > 8,
         onPanResponderTerminationRequest: () => false,
         onPanResponderGrant: (event) => {
           const angle = angleOf(event);
@@ -271,7 +318,8 @@ export default function SpinWheel({
     transform: [{ rotate: `${pointerTilt.value}deg` }],
   }));
 
-  const canSpin = count > 0 && !spinning;
+  const canSpin = count > 0 && !spinning && !disabled;
+  const centerMember = !spinning ? (hubMember ?? landed) : null;
   const showFaces = count <= MAX_FACES;
   const nameSize = count <= 4 ? 13 : count <= 8 ? 11 : 9;
 
@@ -332,6 +380,7 @@ export default function SpinWheel({
                       y={CENTER - FACE + 22}
                       fill={colours[index].foreground}
                       fillOpacity={landed && landed.id !== member.id ? 0.4 : 1}
+                      fontFamily={WHEEL_NAME_FONT}
                       fontSize={nameSize}
                       fontWeight="bold"
                       textAnchor="middle"
@@ -391,8 +440,8 @@ export default function SpinWheel({
             accessibilityRole="button"
             accessibilityLabel="Spin"
           >
-            {landed && !spinning ? (
-              <Avatar name={landed.fullname} size={HUB - 14} photoURL={landed.photoURL} />
+            {centerMember ? (
+              <Avatar name={centerMember.fullname} size={HUB - 14} photoURL={centerMember.photoURL} />
             ) : (
               <Text style={styles.hubText}>{spinning ? '' : 'SPIN'}</Text>
             )}
@@ -425,11 +474,17 @@ export default function SpinWheel({
         accessibilityLabel="Spin the wheel to pick who pays next"
         accessibilityState={{ disabled: !canSpin }}
       >
-        <Text style={styles.spinText}>
-          {spinning ? 'Spinning…' : landed ? 'Spin again' : 'Spin the wheel'}
+        <Text style={[styles.spinText, !canSpin && styles.spinTextOff]}>
+          {spinning
+            ? 'Spinning…'
+            : buttonLabel
+              ? buttonLabel
+              : landed
+                ? 'Spin again'
+                : 'Spin the wheel'}
         </Text>
       </Pressable>
-      {count > 1 && !spinning && (
+      {canSpin && count > 1 && (
         <Text style={styles.hint}>Or flick the wheel with your finger.</Text>
       )}
     </View>
@@ -494,7 +549,7 @@ const styles = themedStyles(() => ({
     width: 34,
     height: 46,
     // Swings from the pin at the top, like a real flapper.
-    transformOrigin: [17, 14, 0],
+    transformOrigin: Platform.OS === 'web' ? '17px 14px' : [17, 14, 0],
     zIndex: 2,
   },
   spinButton: {
@@ -509,6 +564,7 @@ const styles = themedStyles(() => ({
   spinButtonOff: { backgroundColor: BrandColors.inputField },
   pressed: { opacity: 0.85 },
   spinText: { fontFamily: 'PlusJakartaSans-Bold', fontSize: 14, color: BrandColors.onBrand },
+  spinTextOff: { color: BrandColors.secondary },
   hint: {
     fontFamily: 'PlusJakartaSans-Regular',
     fontSize: 12,

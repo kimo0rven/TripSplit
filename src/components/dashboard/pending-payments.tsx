@@ -3,6 +3,7 @@ import { BrandColors, Spacing } from '@/constants/theme';
 import { Settlement } from '@/types/expenses';
 import { TripMember } from '@/types/trips';
 import { formatMoney } from '@/utils/money';
+import { useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import { themedStyles } from '@/constants/themed-styles';
 
@@ -10,7 +11,7 @@ interface PendingPaymentsProps {
   payments: Settlement[];
   members: TripMember[];
   currency: string;
-  onRespond: (payment: Settlement, accept: boolean) => void;
+  onRespond: (payment: Settlement, accept: boolean) => void | boolean | Promise<void | boolean>;
   onViewAll: () => void;
 }
 
@@ -22,7 +23,23 @@ export default function PendingPayments({
   onRespond,
   onViewAll,
 }: PendingPaymentsProps) {
+  const [busyIds, setBusyIds] = useState<Set<string>>(() => new Set());
+
   if (payments.length === 0) return null;
+
+  const answer = async (payment: Settlement, accept: boolean) => {
+    if (busyIds.has(payment.id)) return;
+    setBusyIds((prev) => new Set(prev).add(payment.id));
+    try {
+      await onRespond(payment, accept);
+    } finally {
+      setBusyIds((prev) => {
+        const next = new Set(prev);
+        next.delete(payment.id);
+        return next;
+      });
+    }
+  };
 
   return (
     <View style={styles.card}>
@@ -38,6 +55,7 @@ export default function PendingPayments({
       </View>
       {payments.slice(0, 3).map((payment) => {
         const from = members.find((member) => member.id === payment.from);
+        const busy = busyIds.has(payment.id);
         return (
           <View key={payment.id} style={styles.row}>
             <Avatar name={from?.fullname ?? '?'} size={34} photoURL={from?.photoURL} />
@@ -45,10 +63,18 @@ export default function PendingPayments({
               {(from?.fullname ?? 'Someone').split(' ')[0]} paid{' '}
               {formatMoney(payment.amount, currency)}
             </Text>
-            <Pressable style={styles.confirm} onPress={() => onRespond(payment, true)}>
+            <Pressable
+              style={[styles.confirm, busy && styles.busy]}
+              onPress={() => void answer(payment, true)}
+              disabled={busy}
+            >
               <Text style={styles.confirmText}>Confirm</Text>
             </Pressable>
-            <Pressable style={styles.decline} onPress={() => onRespond(payment, false)}>
+            <Pressable
+              style={[styles.decline, busy && styles.busy]}
+              onPress={() => void answer(payment, false)}
+              disabled={busy}
+            >
               <Text style={styles.declineText}>Decline</Text>
             </Pressable>
           </View>
@@ -85,4 +111,5 @@ const styles = themedStyles(() => ({
     paddingVertical: Spacing.one,
   },
   declineText: { fontFamily: 'PlusJakartaSans-Bold', fontSize: 11, color: BrandColors.error },
+  busy: { opacity: 0.45 },
 }));

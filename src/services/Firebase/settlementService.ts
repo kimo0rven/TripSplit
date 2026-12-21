@@ -38,6 +38,9 @@ export const createSettlement = async (
   await assertTripStarted(tripId);
   if (!input.from || !input.to) throw new Error('Pick who is paying who.');
   if (input.from === input.to) throw new Error('A person cannot settle up with themselves.');
+  if (input.createdBy !== input.from && input.createdBy !== input.to) {
+    throw new Error('Only the person paying or receiving can record this payment.');
+  }
 
   const amount = toAmount(parseAmount(input.amount));
   if (amount <= 0) throw new Error('Enter an amount greater than zero.');
@@ -70,21 +73,27 @@ export const createSettlement = async (
   await writeAt(`trips/${tripId}/settlements/${settlement.id}`, settlement);
 
   if (settlement.status === 'pending') {
-    const [tripName, currency, fromName] = await Promise.all([
-      readPath(`trips/${tripId}/name`) as Promise<string | null>,
-      readPath(`trips/${tripId}/currency`) as Promise<string | null>,
-      input.createdBy !== settlement.from
-        ? (readPath(`trips/${tripId}/members/${settlement.from}/fullname`) as Promise<string | null>)
-        : Promise.resolve(null),
-    ]);
-    const trip = tripName ?? 'a trip';
-    const actor = auth.currentUser?.displayName || 'Someone';
-    const formatted = formatMoney(settlement.amount, currency ?? undefined);
-    const body =
-      input.createdBy === settlement.from
-        ? `${actor} says they paid you ${formatted} in ${trip}. Please confirm.`
-        : `${actor} recorded a ${formatted} payment from ${fromName || 'a member'} to you in ${trip}. Please confirm.`;
-    await notify(settlement.to, 'paymentRequests', 'Payment to confirm', body, { tripId });
+    void (async () => {
+      try {
+        const trip = (await readPath(`trips/${tripId}`)) as {
+          name?: string;
+          currency?: string;
+          members?: Record<string, { fullname?: string }>;
+        } | null;
+        const tripName = trip?.name ?? 'a trip';
+        const currency = trip?.currency;
+        const fromName = trip?.members?.[settlement.from]?.fullname ?? null;
+        const actor = auth.currentUser?.displayName || 'Someone';
+        const formatted = formatMoney(settlement.amount, currency);
+        const body =
+          input.createdBy === settlement.from
+            ? `${actor} says they paid you ${formatted} in ${tripName}. Please confirm.`
+            : `${actor} recorded a ${formatted} payment from ${fromName || 'a member'} to you in ${tripName}. Please confirm.`;
+        await notify(settlement.to, 'paymentRequests', 'Payment to confirm', body, { tripId });
+      } catch (error) {
+        console.warn('Could not announce the settlement:', error);
+      }
+    })();
   }
   return settlement;
 };
@@ -99,6 +108,13 @@ export const updateSettlement = async (
   if (!tripId || !before?.id) throw new Error('No payment was selected.');
   if (!input.from || !input.to) throw new Error('Pick who is paying who.');
   if (input.from === input.to) throw new Error('A person cannot settle up with themselves.');
+  if (
+    context.by !== input.from &&
+    context.by !== input.to &&
+    context.by !== before.createdBy
+  ) {
+    throw new Error('Only the person paying or receiving can edit this payment.');
+  }
 
   const amount = toAmount(parseAmount(input.amount));
   if (amount <= 0) throw new Error('Enter an amount greater than zero.');
@@ -273,10 +289,15 @@ export const fetchSettlements = async (
   );
 };
 
-export const fetchTripBudget = async (tripId: string): Promise<TripBudget | null> => {
+export const fetchTripBudget = async (
+  tripId: string,
+  options?: { preferCache?: boolean },
+): Promise<TripBudget | null> => {
   if (!tripId) return null;
 
-  const data = (await readPath(`trips/${tripId}/budget`)) as TripBudget | null;
+  const data = (await readPath(`trips/${tripId}/budget`, {
+    preferCache: options?.preferCache,
+  })) as TripBudget | null;
   if (!data) return null;
 
   return {

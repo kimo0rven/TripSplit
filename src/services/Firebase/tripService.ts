@@ -305,6 +305,12 @@ const addOrAskOwner = async (
   const inviterId = auth.currentUser?.uid ?? '';
   const trip = await fetchTrip(tripId, { preferCache: false });
   if (!trip) return { success: false, message: 'This trip no longer exists.' };
+  if (trip.closedAt) {
+    return {
+      success: false,
+      message: 'This trip is closed. The owner can reopen it in trip settings to add people.',
+    };
+  }
 
   if (trip.createdBy === inviterId) {
     await addMemberToTrip(tripId, person, { addedBy: inviterId });
@@ -888,7 +894,9 @@ export const leaveTrip = async (tripId: string, memberId: string): Promise<Leave
     throw new Error('A trip and a member are required.');
   }
 
-  const trip = await fetchTrip(tripId);
+  requireConnection();
+
+  const trip = await fetchTrip(tripId, { preferCache: false });
   if (!trip) {
     throw new Error('This trip no longer exists.');
   }
@@ -906,7 +914,7 @@ export const leaveTrip = async (tripId: string, memberId: string): Promise<Leave
     // the trip is still removed below - a spare code is harmless.
     if (trip.inviteCode) {
       try {
-        const stored = await readPath(`inviteCodes/${trip.inviteCode}`);
+        const stored = await readPath(`inviteCodes/${trip.inviteCode}`, { preferCache: false });
         if (stored !== null && readCodeEntry(stored) === tripId) {
           await writeUpdates({ [`inviteCodes/${trip.inviteCode}`]: null });
         }
@@ -921,6 +929,7 @@ export const leaveTrip = async (tripId: string, memberId: string): Promise<Leave
       [`joinRequests/${tripId}`]: null,
     });
 
+    await deleteTripFiles(tripId);
     return { tripDeleted: true };
   }
 
@@ -988,7 +997,7 @@ export const deleteTrip = async (tripId: string, ownerId: string): Promise<void>
   // Deleting for everyone must reach the server now, not sit in a queue.
   requireConnection();
 
-  const trip = await fetchTrip(tripId);
+  const trip = await fetchTrip(tripId, { preferCache: false });
   if (!trip) {
     throw new Error('This trip no longer exists.');
   }
@@ -1069,7 +1078,7 @@ export const removeMemberFromTrip = async (
     throw new Error('A trip and a member are required.');
   }
 
-  const trip = await fetchTrip(tripId);
+  const trip = await fetchTrip(tripId, { preferCache: false });
   if (!trip) {
     throw new Error('This trip no longer exists.');
   }

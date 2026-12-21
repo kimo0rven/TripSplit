@@ -16,8 +16,15 @@ import { BrandColors } from '@/constants/theme';
 import { createRecurring } from '@/services/Firebase/recurringService';
 import { createExpense, ExpenseInput, updateExpense } from '@/services/Firebase/expenseService';
 import { uploadReceipt } from '@/services/Supabase/receiptService';
+import { buildFileName } from '@/services/Supabase/uploadFile';
+import {
+  pendingPhotosFor,
+  queuePhotoUpload,
+  removePendingPhotosByUri,
+  resolvePhotoUris,
+} from '@/services/offline/photoQueue';
 import { canScanReceipts, scanReceipt } from '@/services/receipts/scanReceipt';
-import { fetchRateOn } from '@/services/currency/rates';
+import { fetchRateOn, RateSource } from '@/services/currency/rates';
 import CurrencyField from '@/components/ui/currency-field';
 import RatesCredit from '@/components/ui/rates-credit';
 import { cleanRateText, convertedCents, rateText, readOriginal } from '@/utils/foreignAmount';
@@ -88,7 +95,7 @@ export default function ExpenseForm({
   /** Which day's rate is in the box, and where it came from. */
   const [fxRateInfo, setFxRateInfo] = useState<{
     day: string;
-    source: 'history' | 'latest';
+    source: RateSource;
   } | null>(null);
   /** The currency and day the rate was looked up for, so a new date looks it up again. */
   const [fxLookedUp, setFxLookedUp] = useState('');
@@ -209,7 +216,12 @@ export default function ExpenseForm({
   // in as soon as the form opens, so it can go straight onto the new expense.
   useEffect(() => {
     if (!visible) return;
-    setReceiptUris(expense ? receiptsOf(expense) : initialReceiptUri ? [initialReceiptUri] : []);
+    const queued = expense
+      ? pendingPhotosFor(`trips/${tripId}/expenses/${expense.id}`).map((item) => item.localUri)
+      : [];
+    setReceiptUris(
+      expense ? [...receiptsOf(expense), ...queued] : initialReceiptUri ? [initialReceiptUri] : [],
+    );
     setScan(null);
     setScannedItems(null);
     if (!expense) setPaidIn(currency);
@@ -273,59 +285,6 @@ export default function ExpenseForm({
   const foreign = !itemised && paidIn !== currency;
   const foreignCents = parseAmount(foreignText);
   const fxRate = Number(fxRateText) || 0;
-
-  /**
-   * The amount as paid and the rate decide the trip-currency amount, which is
-   * what the split and the balances use.
-   */
-  const applyForeign = (amount: string, rate: string) => {
-    setForeignText(amount);
-    setFxRateText(rate);
-    const cents = convertedCents(parseAmount(amount), Number(rate) || 0);
-    changeAmount(cents > 0 ? centsToInput(cents) : '');
-  };
-
-  /** Looks up the rate for the day of the expense, and applies it. */
-  const lookUpRate = async (code: string, day: string, amount: string) => {
-    setFxLookedUp(`${code}|${day}`);
-    setFxRateStatus('loading');
-    const found = await fetchRateOn(code, currency, day, todayKey());
-    setFxRateStatus(found ? 'ready' : 'missing');
-    setFxRateInfo(found ? { day: found.day, source: found.source } : null);
-    applyForeign(amount, found ? rateText(found.rate) : '');
-  };
-
-  /** Picks the currency it was paid in, and loads that day's rate for it. */
-  const choosePaidIn = async (code: string) => {
-    setPaidIn(code);
-    setFxTyped(false);
-    // Amounts each payer put in were in the old currency; start them again.
-    if (multiplePayers) setPayerAmounts({});
-    if (code === currency) {
-      setForeignText('');
-      setFxRateText('');
-      setFxRateStatus('ready');
-      setFxRateInfo(null);
-      setFxLookedUp('');
-      return;
-    }
-    // An amount already typed (or read off a receipt) was what the receipt
-    // says, so it becomes the amount paid in the new currency.
-    const carried = foreign ? foreignText : amountText;
-    setFxRateText('');
-    applyForeign(carried, '');
-    await lookUpRate(code, spentOn, carried);
-  };
-
-  // A new date means a different day's rate, unless the person typed their own.
-  useEffect(() => {
-    if (!visible || !foreign || fxTyped) return;
-    if (fxLookedUp && fxLookedUp !== `${paidIn}|${spentOn}`) {
-      void lookUpRate(paidIn, spentOn, foreignText);
-    }
-    // Only the date and currency decide when to look again.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [spentOn, paidIn, visible]);
   const allIds = useMemo(() => members.map((member) => member.id), [members]);
 
   // Everything is derived from the members list, so a selection can never
@@ -484,6 +443,59 @@ export default function ExpenseForm({
   };
 
   /**
+   * The amount as paid and the rate decide the trip-currency amount, which is
+   * what the split and the balances use.
+   */
+  const applyForeign = (amount: string, rate: string) => {
+    setForeignText(amount);
+    setFxRateText(rate);
+    const cents = convertedCents(parseAmount(amount), Number(rate) || 0);
+    changeAmount(cents > 0 ? centsToInput(cents) : '');
+  };
+
+  /** Looks up the rate for the day of the expense, and applies it. */
+  const lookUpRate = async (code: string, day: string, amount: string) => {
+    setFxLookedUp(`${code}|${day}`);
+    setFxRateStatus('loading');
+    const found = await fetchRateOn(code, currency, day, todayKey());
+    setFxRateStatus(found ? 'ready' : 'missing');
+    setFxRateInfo(found ? { day: found.day, source: found.source } : null);
+    applyForeign(amount, found ? rateText(found.rate) : '');
+  };
+
+  /** Picks the currency it was paid in, and loads that day's rate for it. */
+  const choosePaidIn = async (code: string) => {
+    setPaidIn(code);
+    setFxTyped(false);
+    // Amounts each payer put in were in the old currency; start them again.
+    if (multiplePayers) setPayerAmounts({});
+    if (code === currency) {
+      setForeignText('');
+      setFxRateText('');
+      setFxRateStatus('ready');
+      setFxRateInfo(null);
+      setFxLookedUp('');
+      return;
+    }
+    // An amount already typed (or read off a receipt) was what the receipt
+    // says, so it becomes the amount paid in the new currency.
+    const carried = foreign ? foreignText : amountText;
+    setFxRateText('');
+    applyForeign(carried, '');
+    await lookUpRate(code, spentOn, carried);
+  };
+
+  // A new date means a different day's rate, unless the person typed their own.
+  useEffect(() => {
+    if (!visible || !foreign || fxTyped) return;
+    if (fxLookedUp && fxLookedUp !== `${paidIn}|${spentOn}`) {
+      void lookUpRate(paidIn, spentOn, foreignText);
+    }
+    // Only the date and currency decide when to look again.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [spentOn, paidIn, visible]);
+
+  /**
    * One box typed into. The rows nobody typed into share what is left, and
    * once every row has been typed into, the one typed into longest ago adjusts.
    */
@@ -604,25 +616,28 @@ export default function ExpenseForm({
     setSaving(true);
 
     try {
-      const receiptUrls: string[] = [];
-      for (const uri of receiptUris) {
-        // Photos that are already uploaded keep their link.
-        if (/^https?:\/\//.test(uri)) {
-          receiptUrls.push(uri);
-          continue;
-        }
-        try {
-          receiptUrls.push(await uploadReceipt(uri, tripId));
-        } catch (uploadError) {
-          console.error('Failed to upload receipt:', uploadError);
-          setError(
-            `The receipt photo could not be uploaded, so the expense was not saved. (${
-              (uploadError as any)?.message ?? 'unknown error'
-            })`,
-          );
-          setSaving(false);
-          return;
-        }
+      const existingQueued = expense
+        ? pendingPhotosFor(`trips/${tripId}/expenses/${expense.id}`).map((item) => item.localUri)
+        : [];
+      let receiptUrls: string[] = [];
+      let photosToQueue: string[] = [];
+      let removedQueued: string[] = [];
+      try {
+        const resolved = await resolvePhotoUris(receiptUris, existingQueued, (uri) =>
+          uploadReceipt(uri, tripId),
+        );
+        receiptUrls = resolved.uploadedUrls;
+        photosToQueue = resolved.toQueue;
+        removedQueued = resolved.removedQueuedUris;
+      } catch (uploadError) {
+        console.error('Failed to upload receipt:', uploadError);
+        setError(
+          `The receipt photo could not be uploaded, so the expense was not saved. (${
+            (uploadError as any)?.message ?? 'unknown error'
+          })`,
+        );
+        setSaving(false);
+        return;
       }
 
       const sharesCents = Object.fromEntries(
@@ -700,6 +715,8 @@ export default function ExpenseForm({
       } else {
         saved = await createExpense(tripId, input);
         if (repeat !== 'never') {
+          // The expense itself is already saved; never abort onSaved (which would
+          // cause a retry to create a duplicate expense) if scheduling repeats fails.
           await createRecurring(
             tripId,
             {
@@ -707,16 +724,30 @@ export default function ExpenseForm({
               amount: totalCents / 100,
               category,
               every: repeat as RepeatEvery,
-              spentTime,
-              notes: notes.trim() || undefined,
+              ...(spentTime ? { spentTime } : {}),
+              ...(notes.trim() ? { notes: notes.trim() } : {}),
               paidBy: saved.paidBy,
               shares: saved.shares,
               splitMode: saved.splitMode,
               createdBy: currentUserId,
             },
             spentOn,
-          );
+          ).catch((err) => console.warn('Expense saved, but repeat schedule failed:', err));
         }
+      }
+
+      const recordPath = `trips/${tripId}/expenses/${saved.id}`;
+      if (removedQueued.length) {
+        await removePendingPhotosByUri(recordPath, removedQueued).catch(() => {});
+      }
+      for (const localUri of photosToQueue) {
+        await queuePhotoUpload({
+          localUri,
+          storagePath: `receipts/${tripId}/${buildFileName(localUri)}`,
+          recordPath,
+          field: 'receiptUrls',
+          legacyField: 'receiptUrl',
+        }).catch((err) => console.warn('Could not queue offline receipt photo:', err));
       }
 
       reset();
@@ -724,6 +755,7 @@ export default function ExpenseForm({
     } catch (err: any) {
       console.error('Failed to save expense:', err);
       setError(err?.message || 'Could not save that expense. Please try again.');
+    } finally {
       setSaving(false);
     }
   };
@@ -833,7 +865,11 @@ export default function ExpenseForm({
                           ? 'Using the rate you typed.'
                           : fxRateInfo?.source === 'history'
                             ? `The rate is the published one for ${formatDay(fxRateInfo.day)}.`
-                            : 'The rate is today’s; no published rate was found for that day.'
+                            : fxRateInfo?.source === 'cached'
+                              ? `Using a saved offline rate${fxRateInfo.day ? ` from ${formatDay(fxRateInfo.day)}` : ''}.`
+                              : fxRateInfo?.source === 'fallback'
+                                ? 'Using an approximate offline rate.'
+                                : 'The rate is today’s; no published rate was found for that day.'
                       } Change it to match what you were charged.`}
                 </HelperText>
                 {!fxTyped && fxRateInfo?.source === 'latest' && <RatesCredit />}

@@ -1,4 +1,5 @@
-import BackButton from '@/components/Button/back-button';
+import ScreenHeader from '@/components/ui/screen-header';
+import { useSafeBack } from '@/hooks/use-safe-back';
 import Avatar from '@/components/ui/avatar';
 import DayDivider from '@/components/ui/day-divider';
 import EmptyState from '@/components/ui/empty-state';
@@ -10,6 +11,7 @@ import { fetchExpenses } from '@/services/Firebase/expenseService';
 import { fetchItinerary } from '@/services/Firebase/itineraryService';
 import { fetchSettlements } from '@/services/Firebase/settlementService';
 import { fetchTrip } from '@/services/Firebase/tripService';
+import { useLivePaths } from '@/hooks/use-live-paths';
 import {
   fetchTrash,
   restoreFromTrash,
@@ -22,7 +24,7 @@ import { ActivityKind, buildActivity } from '@/utils/activity';
 import { shortName } from '@/utils/format';
 import { groupByDay } from '@/utils/listGrouping';
 import { dayHeading, formatMoney } from '@/utils/money';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useLocalSearchParams } from 'expo-router';
 import {
   CalendarDays,
   History,
@@ -46,20 +48,24 @@ const FILTERS = [
 /** The local calendar day of a time, as YYYY-MM-DD, for grouping. */
 const dayOf = (iso: string) => {
   const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
   const pad = (value: number) => String(value).padStart(2, '0');
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 };
 
-const timeOf = (iso: string) =>
-  new Date(iso).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+const timeOf = (iso: string) => {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  return date.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+};
 
 /**
  * Everything that happened in a trip, newest first: expenses added and
  * edited, payments recorded and answered, plans, and who joined.
  */
 export default function TripActivityScreen() {
-  const router = useRouter();
   const { tripId } = useLocalSearchParams<{ tripId: string }>();
+  const goBack = useSafeBack(tripId ? `/trips/${tripId}` : '/dashboard');
 
   const [trip, setTrip] = useState<Trip | null>(null);
   const [expenses, setExpenses] = useState<Expense[]>([]);
@@ -104,6 +110,21 @@ export default function TripActivityScreen() {
   useEffect(() => {
     load();
   }, [load]);
+
+  useLivePaths(
+    tripId
+      ? [
+          `trips/${tripId}`,
+          `trips/${tripId}/expenses`,
+          `trips/${tripId}/settlements`,
+          `trips/${tripId}/itinerary`,
+          `trips/${tripId}/trash`,
+        ]
+      : [],
+    () => {
+      void load();
+    },
+  );
 
   const onRefresh = async () => {
     setRefreshing(true);
@@ -150,17 +171,11 @@ export default function TripActivityScreen() {
 
   return (
     <View style={styles.flex}>
-      <View style={styles.header}>
-        <View style={styles.backWrapper}>
-          <BackButton onPress={() => router.back()} />
-        </View>
-        <Text style={styles.headerTitle}>Activity</Text>
-        {!!trip && (
-          <Text style={styles.headerSub} numberOfLines={1}>
-            {shortName(trip.name)}
-          </Text>
-        )}
-      </View>
+      <ScreenHeader
+        title="Activity"
+        subtitle={trip ? shortName(trip.name) : undefined}
+        onBack={goBack}
+      />
 
       <ScrollView
         contentContainerStyle={styles.scrollContent}
@@ -259,8 +274,12 @@ export default function TripActivityScreen() {
                             <Text style={styles.who}>{nameOf(entry.by).split(' ')[0]}</Text>{' '}
                             {entry.text}
                           </Text>
-                          {entry.details?.map((detail) => (
-                            <Text key={detail} style={styles.detail} numberOfLines={2}>
+                          {entry.details?.map((detail, detailIndex) => (
+                            <Text
+                              key={`${entry.id}-${detailIndex}`}
+                              style={styles.detail}
+                              numberOfLines={2}
+                            >
                               {detail}
                             </Text>
                           ))}

@@ -59,10 +59,14 @@ describe('which expenses a payment pays for', () => {
     assert.deepEqual(open, []);
   });
 
-  test('a declined payment pays for nothing', () => {
-    const settlements = [{ id: 'p1', from: 'ana', to: 'kim', amount: 600, status: 'declined' }];
+  test('a declined or pending payment pays for nothing', () => {
+    const settlements = [
+      { id: 'p1', from: 'ana', to: 'kim', amount: 600, status: 'declined' },
+      { id: 'p2', from: 'ana', to: 'kim', amount: 600, status: 'pending' },
+    ];
     const { byPayment, open } = coverageFor('ana', expenses, settlements);
     assert.equal(byPayment.p1, undefined);
+    assert.equal(byPayment.p2, undefined);
     assert.equal(open.length, 3);
   });
 

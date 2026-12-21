@@ -1,21 +1,43 @@
 import { BrandColors, Spacing } from '@/constants/theme';
 import { ExportData, exportTripCsv, exportTripPdf } from '@/services/export/tripExport';
 import { FileSpreadsheet, FileText } from 'lucide-react-native';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import { themedStyles } from '@/constants/themed-styles';
 
-/** Two buttons that hand the trip's expenses, payments and balances to the share sheet. */
+/** Two buttons that download or save the trip's expenses, payments and balances. */
 export default function ExportButtons({ data }: { data: ExportData }) {
   const [busy, setBusy] = useState<'csv' | 'pdf' | null>(null);
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const noticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(
+    () => () => {
+      if (noticeTimer.current) clearTimeout(noticeTimer.current);
+    },
+    [],
+  );
 
   const run = async (kind: 'csv' | 'pdf') => {
     if (busy) return;
     setError('');
+    setNotice('');
     setBusy(kind);
     try {
-      await (kind === 'csv' ? exportTripCsv(data) : exportTripPdf(data));
+      const result = await (kind === 'csv' ? exportTripCsv(data) : exportTripPdf(data));
+      if (result.status === 'downloaded' || result.status === 'saved') {
+        const label =
+          result.status === 'downloaded'
+            ? `Downloaded ${result.fileName}`
+            : `Saved ${result.fileName}`;
+        setNotice(label);
+        if (noticeTimer.current) clearTimeout(noticeTimer.current);
+        noticeTimer.current = setTimeout(() => {
+          noticeTimer.current = null;
+          setNotice('');
+        }, 4500);
+      }
     } catch (err) {
       console.error('Export failed:', err);
       setError('Could not export this trip. Please try again.');
@@ -37,6 +59,7 @@ export default function ExportButtons({ data }: { data: ExportData }) {
         </Pressable>
       </View>
       {!!error && <Text style={styles.error}>{error}</Text>}
+      {!!notice && !error && <Text style={styles.notice}>{notice}</Text>}
     </View>
   );
 }
@@ -58,4 +81,5 @@ const styles = themedStyles(() => ({
   },
   text: { fontFamily: 'PlusJakartaSans-Medium', fontSize: 13, color: BrandColors.primary },
   error: { fontFamily: 'PlusJakartaSans-Regular', fontSize: 12, color: BrandColors.error },
+  notice: { fontFamily: 'PlusJakartaSans-Medium', fontSize: 12, color: BrandColors.success },
 }));

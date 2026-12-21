@@ -1,6 +1,7 @@
 import PrimaryButton from '@/components/Button/primary-button';
 import Avatar from '@/components/ui/avatar';
 import BottomSheet from '@/components/ui/bottom-sheet';
+import PhotoViewerSheet from '@/components/ui/photo-viewer-sheet';
 import { HelperText } from '@/components/ui/card';
 import { PayToCard } from '@/components/trip/settle/pay-to-card';
 import TabSlider from '@/components/ui/tab-slider';
@@ -68,6 +69,7 @@ export default function SettleAllSheet({
   const [note, setNote] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
+  const [qrView, setQrView] = useState<{ uri: string; title: string } | null>(null);
 
   // Everyone is ticked each time the sheet opens.
   useEffect(() => {
@@ -77,6 +79,7 @@ export default function SettleAllSheet({
     setNote('');
     setError('');
     setSaving(false);
+    setQrView(null);
     // Only a fresh open resets the sheet.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visible]);
@@ -97,45 +100,44 @@ export default function SettleAllSheet({
     setSaving(true);
     setError('');
 
-    // The latest balances from the server, so nobody is paid for a debt that
-    // was settled from another phone in the meantime.
-    if (isConnected()) {
-      try {
-        const [freshExpenses, freshPayments] = await Promise.all([
-          fetchExpenses(tripId, { preferCache: false }),
-          fetchSettlements(tripId, { preferCache: false }),
-        ]);
-        const freshEdges = simplifyDebts(
-          computeBalances(
-            members.map((member) => member.id),
-            freshExpenses,
-            freshPayments,
-          ),
-          freshPayments,
-        );
-        const changed = chosen.filter(
-          (edge) =>
-            debtBetween(freshEdges, currentUserId, edge.to) -
-              pendingBetween(freshPayments, currentUserId, edge.to) +
-              0.005 <
-            edge.amount,
-        );
-        if (changed.length) {
-          setError(
-            `The balances changed since this opened (${changed
-              .map((edge) => nameOf(edge.to).split(' ')[0])
-              .join(', ')}). Close this and open it again to see what is owed now.`,
-          );
-          setSaving(false);
-          return;
-        }
-      } catch (err) {
-        console.warn('Could not check the latest balances:', err);
-      }
-    }
-
     const saved: Settlement[] = [];
     try {
+      // The latest balances from the server, so nobody is paid for a debt that
+      // was settled from another phone in the meantime.
+      if (isConnected()) {
+        try {
+          const [freshExpenses, freshPayments] = await Promise.all([
+            fetchExpenses(tripId, { preferCache: false }),
+            fetchSettlements(tripId, { preferCache: false }),
+          ]);
+          const freshEdges = simplifyDebts(
+            computeBalances(
+              members.map((member) => member.id),
+              freshExpenses,
+              freshPayments,
+            ),
+            freshPayments,
+          );
+          const changed = chosen.filter(
+            (edge) =>
+              debtBetween(freshEdges, currentUserId, edge.to) -
+                pendingBetween(freshPayments, currentUserId, edge.to) +
+                0.005 <
+              edge.amount,
+          );
+          if (changed.length) {
+            setError(
+              `The balances changed since this opened (${changed
+                .map((edge) => nameOf(edge.to).split(' ')[0])
+                .join(', ')}). Close this and open it again to see what is owed now.`,
+            );
+            return;
+          }
+        } catch (err) {
+          console.warn('Could not check the latest balances:', err);
+        }
+      }
+
       for (const edge of chosen) {
         saved.push(
           await createSettlement(tripId, {
@@ -162,17 +164,31 @@ export default function SettleAllSheet({
         (saved.length ? `${saved.length} of ${chosen.length} payments were recorded. ` : '') +
           (err?.message || 'Could not record the payments.'),
       );
+    } finally {
       setSaving(false);
     }
   };
+
+  const activeQr = visible ? qrView : null;
 
   return (
     <BottomSheet
       visible={visible}
       title="Settle all"
       onClose={() => {
-        if (!saving) onClose();
+        if (!saving) {
+          setQrView(null);
+          onClose();
+        }
       }}
+      overlay={
+        <PhotoViewerSheet
+          uri={activeQr?.uri ?? null}
+          title={activeQr?.title}
+          tripId={tripId}
+          onClose={() => setQrView(null)}
+        />
+      }
       footer={
         <>
           {!!error && <HelperText tone="error">{error}</HelperText>}
@@ -186,7 +202,7 @@ export default function SettleAllSheet({
             }
             onPress={save}
             buttonColor={BrandColors.base50}
-            textColor={BrandColors.primary}
+            textColor={BrandColors.onBrand}
             borderColor={BrandColors.base50}
             borderWidth={0}
             disabled={saving || !chosen.length}
@@ -244,6 +260,7 @@ export default function SettleAllSheet({
               payeeId={edge.to}
               payeeLabel={nameOf(edge.to).split(' ')[0]}
               compact
+              onOpenQr={(uri, title) => setQrView({ uri, title })}
             />
           ))}
 

@@ -21,6 +21,7 @@ export default function SignUpScreen() {
   const [loading, setLoading] = useState(false);
 
   const handleSignUp = async () => {
+    if (loading) return;
     setError('');
 
     if (!email.trim() || !password || !confirmPassword) {
@@ -65,7 +66,9 @@ export default function SignUpScreen() {
         >
           <View style={styles.contentWrapper}>
             <View style={styles.backButtonContainer}>
-              <Back onPress={() => router.back()} />
+              <Back
+                onPress={() => (router.canGoBack() ? router.back() : router.replace('/' as any))}
+              />
             </View>
 
             <View style={styles.sectionContainer}>
@@ -106,7 +109,7 @@ export default function SignUpScreen() {
                   onPress={() => setIsAgreed(!isAgreed)}
                   hitSlop={8}
                 >
-                  {isAgreed && <Check size={12} color="#FFFFFF" strokeWidth={3} />}
+                  {isAgreed && <Check size={12} color={BrandColors.onBrand} strokeWidth={3} />}
                 </Pressable>
 
                 <Text style={styles.termsText}>
@@ -120,7 +123,7 @@ export default function SignUpScreen() {
                 onPress={handleSignUp}
                 title={loading ? 'Creating Account...' : 'Create Account'}
                 buttonColor={BrandColors.base50}
-                textColor={BrandColors.primary}
+                textColor={BrandColors.onBrand}
                 borderColor={BrandColors.base50}
                 borderWidth={0}
                 disabled={loading}

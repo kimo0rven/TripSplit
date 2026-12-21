@@ -8,7 +8,6 @@ import NavBar from '@/components/Navbar/Nav';
 import ConfirmSheet from '@/components/ui/confirm-sheet';
 import TabSlider from '@/components/ui/tab-slider';
 import TripScreenHeader from '@/components/ui/trip-screen-header';
-import BudgetSheet from '@/components/trip/budget-sheet';
 import BalancesTab from '@/components/trip/balances-tab';
 import ExpenseForm from '@/components/trip/expense-form';
 import ExpensesTab from '@/components/trip/expenses-tab';
@@ -27,6 +26,10 @@ import TripSettingsSheet from '@/components/trip/trip-settings-sheet';
 import TripShareSheet from '@/components/trip/trip-share-sheet';
 import { BrandColors, MaxContentWidth, Spacing } from '@/constants/theme';
 import { useActiveTrip } from '@/hooks/use-active-trip';
+import { useLivePaths } from '@/hooks/use-live-paths';
+import { useSafeBack } from '@/hooks/use-safe-back';
+import { prefetchRates } from '@/services/currency/rates';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { deleteExpense, fetchExpenses } from '@/services/Firebase/expenseService';
 import { saveReactions } from '@/services/Firebase/funService';
 import { runDueRecurring } from '@/services/Firebase/recurringService';
@@ -51,6 +54,9 @@ import { Expense, ItineraryItem } from '@/types/expenses';
 import { Trip, TripMember } from '@/types/trips';
 import { TabKey, TRIP_TABS } from '@/types/trip-view';
 import { computeTripTotals, simplifyDebts } from '@/utils/balance';
+import { coverageFor } from '@/utils/coverage';
+import { buildPaidItems } from '@/utils/paidItems';
+import { debtsWithMe } from '@/utils/settle';
 import { formatDay, parseAmount, todayKey } from '@/utils/money';
 import { canRecordMoney, tripIsOver } from '@/utils/tripList';
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
@@ -87,6 +93,8 @@ export default function TripDetailScreen() {
   const router = useRouter();
   const { tripId } = useLocalSearchParams<{ tripId: string }>();
   const { currentUser } = useAuth();
+  const insets = useSafeAreaInsets();
+  const goBack = useSafeBack('/trips');
 
   // Which trip the dashboard shows. Reported to this screen so the star in the
   // header only appears when it would actually do something.
@@ -177,7 +185,25 @@ export default function TripDetailScreen() {
   // The trip last seen on this screen. Kept so a reload that comes back empty
   // (no connection and nothing saved) does not throw away a trip on screen.
   const tripRef = useRef<Trip | null>(null);
-  tripRef.current = trip;
+  useEffect(() => {
+    tripRef.current = trip;
+    if (trip?.currency) prefetchRates([trip.currency]);
+  }, [trip]);
+
+  const handoffTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (handoffTimer.current) clearTimeout(handoffTimer.current);
+    },
+    [],
+  );
+  const scheduleModal = (fn: () => void) => {
+    if (handoffTimer.current) clearTimeout(handoffTimer.current);
+    handoffTimer.current = setTimeout(() => {
+      handoffTimer.current = null;
+      fn();
+    }, 220);
+  };
 
   const [expenseFormOpen, setExpenseFormOpen] = useState(false);
   const [editingExpense, setEditingExpense] = useState<Expense | null>(null);
@@ -193,7 +219,6 @@ export default function TripDetailScreen() {
     to?: string;
     amount?: number;
   }>();
-  const [budgetOpen, setBudgetOpen] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
   const [membersOpen, setMembersOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -215,65 +240,96 @@ export default function TripDetailScreen() {
   const [removeError, setRemoveError] = useState('');
   const [pendingConfirm, setPendingConfirm] = useState<PendingConfirm | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
+  const [confirmError, setConfirmError] = useState('');
 
-  const loadTrip = useCallback(async () => {
-    if (!tripId) {
-      setError('This trip could not be found.');
-      setLoading(false);
-      loadedOnce.current = true;
-      return;
-    }
+  const loadRequestRef = useRef(0);
 
-    try {
-      setError('');
-      // A trip already saved on the phone is shown at once; readPath asks the
-      // server in the background and re-paints if anything really changed.
-      const tripData = await fetchTrip(tripId);
+  const loadTrip = useCallback(
+    async (opts?: { live?: boolean }) => {
+      const reqId = ++loadRequestRef.current;
 
-      // Your payment details, copied in if you joined after saving them.
-      if (tripData && currentUser?.uid) void publishPayDetailsTo(tripId, currentUser.uid);
-
-      // Repeating expenses that came due while nobody had the trip open.
-      if (tripData && currentUser?.uid) {
-        await runDueRecurring(tripId, currentUser.uid).catch((err) =>
-          console.warn('Could not add repeating expenses:', err),
-        );
-      }
-
-      const [expenseData, settlementData, itineraryData, budgetData] = await Promise.all([
-        fetchExpenses(tripId),
-        fetchSettlements(tripId),
-        fetchItinerary(tripId),
-        fetchTripBudget(tripId),
-      ]);
-
-      if (!tripData && !tripRef.current) {
+      if (!tripId) {
         setError('This trip could not be found.');
-        setTrip(null);
+        setLoading(false);
+        loadedOnce.current = true;
         return;
       }
 
-      if (tripData) setTrip(tripData);
-      setExpenses(expenseData);
-      setSettlements(settlementData);
-      setItinerary(itineraryData);
-      setBudget(parseAmount(budgetData?.amount) / 100);
-    } catch (err) {
-      console.error('Failed to load trip:', err);
-      setError('Could not load this trip.');
-    } finally {
-      loadedOnce.current = true;
-      setLoading(false);
-    }
-  }, [tripId, currentUser?.uid]);
+      try {
+        setError('');
+        // A trip already saved on the phone is shown at once; readPath asks the
+        // server in the background and re-paints if anything really changed.
+        const tripData = await fetchTrip(tripId);
+        if (reqId !== loadRequestRef.current) return;
+
+        if (!opts?.live) {
+          // Your payment details, copied in if you joined after saving them.
+          if (tripData && currentUser?.uid) void publishPayDetailsTo(tripId, currentUser.uid);
+
+          // Repeating expenses that came due while nobody had the trip open.
+          if (tripData && currentUser?.uid) {
+            await runDueRecurring(tripId, currentUser.uid).catch((err) =>
+              console.warn('Could not add repeating expenses:', err),
+            );
+          }
+        }
+
+        const [expenseData, settlementData, itineraryData, budgetData] = await Promise.all([
+          fetchExpenses(tripId),
+          fetchSettlements(tripId),
+          fetchItinerary(tripId),
+          fetchTripBudget(tripId),
+        ]);
+        if (reqId !== loadRequestRef.current) return;
+
+        if (!tripData && !tripRef.current) {
+          setError('This trip could not be found.');
+          setTrip(null);
+          return;
+        }
+
+        if (tripData) setTrip(tripData);
+        setExpenses(expenseData);
+        setSettlements(settlementData);
+        setItinerary(itineraryData);
+        setBudget(parseAmount(budgetData?.amount) / 100);
+      } catch (err) {
+        if (reqId !== loadRequestRef.current) return;
+        console.error('Failed to load trip:', err);
+        setError('Could not load this trip.');
+      } finally {
+        if (reqId === loadRequestRef.current) {
+          loadedOnce.current = true;
+          setLoading(false);
+        }
+      }
+    },
+    [tripId, currentUser?.uid],
+  );
 
   useFocusEffect(
     useCallback(() => {
       // The spinner is for the first load only; the saved copy answers at once
       // afterwards, so blanking the screen again would just be a flicker.
       if (!loadedOnce.current) setLoading(true);
-      loadTrip();
+      void loadTrip();
     }, [loadTrip]),
+  );
+
+  // Live updates while this trip screen is open so changes from other devices pop in right away.
+  useLivePaths(
+    tripId
+      ? [
+          `trips/${tripId}`,
+          `trips/${tripId}/expenses`,
+          `trips/${tripId}/settlements`,
+          `trips/${tripId}/itinerary`,
+          `trips/${tripId}/budget`,
+        ]
+      : [],
+    () => {
+      void loadTrip({ live: true });
+    },
   );
 
   const onRefresh = useCallback(async () => {
@@ -330,6 +386,26 @@ export default function TripDetailScreen() {
   );
 
   const currentUserId = currentUser?.uid ?? '';
+  const hasMyDebts = useMemo(
+    () => debtsWithMe(edges, currentUserId).length > 0,
+    [edges, currentUserId],
+  );
+  const myPaidItemsCount = useMemo(() => {
+    if (!trip || !currentUserId) return 0;
+    return buildPaidItems(
+      [
+        {
+          tripId: trip.id,
+          tripName: trip.name,
+          currency: trip.currency || 'PHP',
+          expenses,
+          settlements,
+        },
+      ],
+      currentUserId,
+      coverageFor,
+    ).length;
+  }, [trip, currentUserId, expenses, settlements]);
   const [muted, setMuted] = useState(false);
 
   useEffect(() => {
@@ -374,10 +450,12 @@ export default function TripDetailScreen() {
     : '';
 
   const handleDeleteItinerary = (item: ItineraryItem) => {
+    setConfirmError('');
     setPendingConfirm({ kind: 'plan', id: item.id, title: item.title });
   };
 
   const handleDeleteExpense = useCallback((expenseId: string, title: string) => {
+    setConfirmError('');
     setPendingConfirm({ kind: 'expense', id: expenseId, title });
   }, []);
 
@@ -388,6 +466,11 @@ export default function TripDetailScreen() {
 
   const handleViewAllExpenses = useCallback(() => {
     router.push(`/trips/${tripId}/expenses` as any);
+  }, [router, tripId]);
+
+  const handleViewPaidItems = useCallback(() => {
+    if (!tripId) return;
+    router.push({ pathname: '/profile/paid-items', params: { tripId } } as any);
   }, [router, tripId]);
 
   const handleAddExpense = useCallback(() => setExpenseFormOpen(true), []);
@@ -476,6 +559,7 @@ export default function TripDetailScreen() {
     if (!request || confirmBusy) return;
 
     setConfirmBusy(true);
+    setConfirmError('');
 
     try {
       if (request.kind === 'expense') {
@@ -490,8 +574,9 @@ export default function TripDetailScreen() {
         if (doomed) offerUndo({ kind: 'plan', item: doomed });
       }
       setPendingConfirm(null);
-    } catch (err) {
+    } catch (err: any) {
       console.error('Failed to delete:', err);
+      setConfirmError(err?.message || 'Could not delete that item. Please try again.');
     } finally {
       setConfirmBusy(false);
     }
@@ -607,13 +692,13 @@ export default function TripDetailScreen() {
         showsVerticalScrollIndicator={false}
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} />}
       >
-        <View style={styles.container}>
+        <View style={[styles.container, { paddingTop: Math.max(insets.top + Spacing.two, 40) }]}>
           {/* The trip card below already shows the name and icon, so the bar
               keeps only the back arrow and actions. While loading or after an
               error there is no card, so the bar names the screen then. */}
           <TripScreenHeader
             title={trip ? '' : 'Trip'}
-            onBack={() => router.replace('/trips' as any)}
+            onBack={goBack}
             right={
               <TripHeaderActions
                 showStar={tab === 'expenses' && !tripsLoading && !isOver}
@@ -668,7 +753,7 @@ export default function TripDetailScreen() {
                   <Text style={styles.overText}>
                     {members
                       .find((member) => member.id === trip.closedBy)
-                      ?.fullname.split(' ')[0] || 'The owner'}{' '}
+                      ?.fullname.split(' ')[0] || 'The host'}{' '}
                     closed this trip
                     {trip.closedAt ? ` on ${formatDay(trip.closedAt.slice(0, 10))}` : ''}. Expenses
                     and plans are final; payments can still be recorded.
@@ -684,7 +769,7 @@ export default function TripDetailScreen() {
                   accessibilityLabel="See the payments of this finished trip"
                 >
                   <CheckCircle2 size={16} color={BrandColors.success} />
-                  <Text style={styles.overText}>
+                  <Text style={styles.endedText}>
                     This trip has ended. You can still settle up and fix anything recorded wrong.
                   </Text>
                   <ChevronRight size={15} color={BrandColors.secondary} />
@@ -746,6 +831,8 @@ export default function TripDetailScreen() {
                     currentUserId={currentUserId}
                     onAdd={isClosed || notStarted ? undefined : handleAddExpense}
                     onViewAll={handleViewAllExpenses}
+                    onViewPaidItems={handleViewPaidItems}
+                    paidItemsCount={myPaidItemsCount}
                     onOpenExpense={handleOpenExpense}
                     onReact={handleReact}
                   />
@@ -787,11 +874,28 @@ export default function TripDetailScreen() {
                             item.id === payment.id ? { ...item, ...result } : item,
                           ),
                         );
+                        return true;
                       } catch (err) {
                         console.error('Could not answer the payment:', err);
+                        return false;
                       }
                     }}
                     onViewAll={() => router.push(`/trips/${tripId}/payments` as any)}
+                    paidItemsCount={myPaidItemsCount}
+                    onEditExpense={
+                      isClosed
+                        ? undefined
+                        : (expense) =>
+                            scheduleModal(() => {
+                              setEditingExpense(expense);
+                              setExpenseFormOpen(true);
+                            })
+                    }
+                    onDeleteExpense={
+                      isClosed
+                        ? undefined
+                        : (id, title) => scheduleModal(() => handleDeleteExpense(id, title))
+                    }
                     onEditSettlement={(payment) => {
                       setEditingSettlement(payment);
                       setSettleOpen(true);
@@ -835,6 +939,21 @@ export default function TripDetailScreen() {
                     endDate={trip?.endDate}
                     budget={budget}
                     currentUserId={currentUserId}
+                    onOpenRecap={() => router.push(`/trips/${tripId}/recap` as any)}
+                    onEditExpense={
+                      isClosed
+                        ? undefined
+                        : (expense) =>
+                            scheduleModal(() => {
+                              setEditingExpense(expense);
+                              setExpenseFormOpen(true);
+                            })
+                    }
+                    onDeleteExpense={
+                      isClosed
+                        ? undefined
+                        : (id, title) => scheduleModal(() => handleDeleteExpense(id, title))
+                    }
                   />
                 )}
 
@@ -906,6 +1025,7 @@ export default function TripDetailScreen() {
         tab !== 'reports' &&
         tab !== 'fun' &&
         (!isClosed || tab === 'balances') &&
+        !(tab === 'balances' && !hasMyDebts) &&
         !(notStarted && (tab === 'expenses' || tab === 'balances')) && (
           <Animated.View style={[styles.fab, { transform: [{ scale: fabScale }] }]}>
             <Pressable
@@ -1035,16 +1155,6 @@ export default function TripDetailScreen() {
             }}
           />
 
-          <BudgetSheet
-            visible={budgetOpen}
-            onClose={() => setBudgetOpen(false)}
-            tripId={tripId as string}
-            currentUserId={currentUserId}
-            currency={currency}
-            currentBudget={budget}
-            onSaved={(amount) => setBudget(amount)}
-          />
-
           <TripShareSheet
             visible={shareOpen}
             onClose={() => setShareOpen(false)}
@@ -1079,12 +1189,28 @@ export default function TripDetailScreen() {
             balances={netByMember}
             currency={currency}
             isOwner={isOwner}
+            expenses={expenses}
+            settlements={settlements}
+            onEditExpense={
+              isClosed
+                ? undefined
+                : (expense) =>
+                    scheduleModal(() => {
+                      setEditingExpense(expense);
+                      setExpenseFormOpen(true);
+                    })
+            }
+            onDeleteExpense={
+              isClosed
+                ? undefined
+                : (id, title) => scheduleModal(() => handleDeleteExpense(id, title))
+            }
             onRemove={(member) => {
               setRemoveError('');
               // Close the members list first: two sheets open at once stack
               // badly on iOS, where the second one can appear behind the first.
               setMembersOpen(false);
-              setPendingRemove(member);
+              scheduleModal(() => setPendingRemove(member));
             }}
             onInvite={() => router.push(`/trips/${tripId}/invite` as any)}
           />
@@ -1105,21 +1231,18 @@ export default function TripDetailScreen() {
               currentAllowEarlySpending={trip.allowEarlySpending === true}
               hasMoney={expenses.length > 0 || settlements.length > 0}
               currentBudget={budget}
-              onEditBudget={() => {
-                setSettingsOpen(false);
-                setBudgetOpen(true);
-              }}
+              onBudgetSaved={(amount) => setBudget(amount)}
               onDelete={() => {
                 // One sheet at a time: a second sheet can open behind the first on iOS.
                 setSettingsOpen(false);
                 setDeleteError('');
-                setDeleteOpen(true);
+                scheduleModal(() => setDeleteOpen(true));
               }}
               closed={isClosed}
               onToggleClosed={() => {
                 setSettingsOpen(false);
                 setCloseError('');
-                setCloseOpen(true);
+                scheduleModal(() => setCloseOpen(true));
               }}
               onSaved={(settings) => {
                 // A currency change may have converted every amount; read them again.
@@ -1225,7 +1348,7 @@ export default function TripDetailScreen() {
         title="Leave this trip?"
         message={
           isOwner && members.length > 1
-            ? 'You own this trip, so the person who joined first will become the new owner. You will no longer see its expenses.\n\nAny money you still owe, or are owed, must be settled first.'
+            ? 'You are the host of this trip, so the person who joined first will become the new host. You will no longer see its expenses.\n\nAny money you still owe, or are owed, must be settled first.'
             : 'You will be removed from this trip and will no longer see its expenses.\n\nAny money you still owe, or are owed, must be settled first.'
         }
         confirmLabel="Leave trip"
@@ -1253,9 +1376,14 @@ export default function TripDetailScreen() {
         busy={confirmBusy}
         onConfirm={runPendingConfirm}
         onCancel={() => {
-          if (!confirmBusy) setPendingConfirm(null);
+          if (!confirmBusy) {
+            setConfirmError('');
+            setPendingConfirm(null);
+          }
         }}
-      />
+      >
+        {!!confirmError && <Text style={styles.leaveError}>{confirmError}</Text>}
+      </ConfirmSheet>
 
       <NavBar />
     </>
@@ -1363,7 +1491,9 @@ const styles = themedStyles(() => ({
     gap: Spacing.three,
     maxWidth: 480,
     width: '100%',
-    backgroundColor: BrandColors.primary,
+    backgroundColor: '#1F2229',
+    borderWidth: 1,
+    borderColor: BrandColors.border,
     borderRadius: 14,
     paddingHorizontal: Spacing.three,
     paddingVertical: Spacing.three,
@@ -1372,7 +1502,7 @@ const styles = themedStyles(() => ({
     flex: 1,
     fontFamily: 'PlusJakartaSans-Medium',
     fontSize: 14,
-    color: BrandColors.background,
+    color: '#FFFFFF',
   },
   undoAction: { fontFamily: 'PlusJakartaSans-Bold', fontSize: 14, color: BrandColors.base50 },
   closedNotice: {
@@ -1399,6 +1529,13 @@ const styles = themedStyles(() => ({
     fontSize: 11,
     lineHeight: 16,
     color: BrandColors.onBrand,
+  },
+  endedText: {
+    flex: 1,
+    fontFamily: 'PlusJakartaSans-Regular',
+    fontSize: 11,
+    lineHeight: 16,
+    color: BrandColors.primary,
   },
   fab: {
     position: 'absolute',

@@ -175,13 +175,20 @@ export const buildActivity = (source: ActivitySource): ActivityEntry[] => {
         targetId: payment.id,
       });
     }
-    if (payment.confirmedAt && (payment.status === 'confirmed' || payment.status === 'declined')) {
+    if (
+      payment.confirmedAt &&
+      (payment.status === 'confirmed' ||
+        payment.status === 'declined' ||
+        payment.status === ('rejected' as string))
+    ) {
+      const wasDeclined =
+        payment.status === 'declined' || payment.status === ('rejected' as string);
       push({
         id: `payment-${payment.id}-answer`,
         at: payment.confirmedAt,
         by: payment.confirmedBy ?? payment.to,
         kind: 'payment',
-        text: `${payment.status === 'declined' ? 'declined' : 'confirmed'} a payment: ${pair}`,
+        text: `${wasDeclined ? 'declined' : 'confirmed'} a payment: ${pair}`,
         targetId: payment.id,
       });
     }

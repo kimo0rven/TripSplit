@@ -90,7 +90,7 @@
               ".validate": "data.exists() ? newData.val() === data.val() : (newData.val() === auth.uid || root.child('trips').child($tripId).child('trash').child($expenseId).child('item').child('createdBy').val() === newData.val())"
             },
             "reactions": {
-              ".write": "auth != null && (auth.token.email_verified === true || root.child('legacyUsers').child(auth.uid).exists()) && root.child('trips').child($tripId).child('members').child(auth.uid).exists()"
+              ".write": "auth != null && (auth.token.email_verified === true || root.child('legacyUsers').child(auth.uid).exists()) && root.child('trips').child($tripId).child('members').child(auth.uid).exists() && data.parent().exists()"
             },
             "history": {
               "$entryId": {
@@ -105,21 +105,21 @@
         "settlements": {
           ".indexOn": ["createdAt"],
           "$settlementId": {
-            ".write": "auth != null && (auth.token.email_verified === true || root.child('legacyUsers').child(auth.uid).exists()) && root.child('trips').child($tripId).child('members').child(auth.uid).exists() && (!data.exists() || data.child('createdBy').val() === auth.uid || data.child('from').val() === auth.uid || data.child('to').val() === auth.uid || root.child('trips').child($tripId).child('createdBy').val() === auth.uid)",
+            ".write": "auth != null && (auth.token.email_verified === true || root.child('legacyUsers').child(auth.uid).exists()) && root.child('trips').child($tripId).child('members').child(auth.uid).exists() && ((!data.exists() && (newData.child('from').val() === auth.uid || newData.child('to').val() === auth.uid)) || (data.exists() && (data.child('createdBy').val() === auth.uid || data.child('from').val() === auth.uid || data.child('to').val() === auth.uid || root.child('trips').child($tripId).child('createdBy').val() === auth.uid)))",
             ".validate": "(!data.child('history').exists() || newData.child('history').exists()) && (!data.exists() || data.child('status').val() !== 'confirmed' || data.child('to').val() === auth.uid || root.child('trips').child($tripId).child('createdBy').val() === auth.uid || newData.child('status').val() !== 'confirmed' || (newData.child('amount').val() === data.child('amount').val() && newData.child('from').val() === data.child('from').val() && newData.child('to').val() === data.child('to').val()))",
             "createdBy": {
               ".validate": "data.exists() ? newData.val() === data.val() : newData.val() === auth.uid"
             },
             "status": {
-              ".write": "auth != null && (auth.token.email_verified === true || root.child('legacyUsers').child(auth.uid).exists()) && root.child('trips').child($tripId).child('members').child(auth.uid).exists()",
+              ".write": "auth != null && (auth.token.email_verified === true || root.child('legacyUsers').child(auth.uid).exists()) && root.child('trips').child($tripId).child('members').child(auth.uid).exists() && data.parent().exists() && (data.parent().child('to').val() === auth.uid || data.parent().child('from').val() === auth.uid || data.parent().child('createdBy').val() === auth.uid || root.child('trips').child($tripId).child('createdBy').val() === auth.uid)",
               ".validate": "newData.val() === 'pending' || ((newData.val() === 'confirmed' || newData.val() === 'declined') && newData.parent().child('to').val() === auth.uid)"
             },
             "confirmedBy": {
-              ".write": "auth != null && (auth.token.email_verified === true || root.child('legacyUsers').child(auth.uid).exists()) && root.child('trips').child($tripId).child('members').child(auth.uid).exists()",
+              ".write": "auth != null && (auth.token.email_verified === true || root.child('legacyUsers').child(auth.uid).exists()) && root.child('trips').child($tripId).child('members').child(auth.uid).exists() && data.parent().exists() && (data.parent().child('to').val() === auth.uid || data.parent().child('from').val() === auth.uid || data.parent().child('createdBy').val() === auth.uid || root.child('trips').child($tripId).child('createdBy').val() === auth.uid)",
               ".validate": "!newData.exists() || newData.val() === auth.uid"
             },
             "confirmedAt": {
-              ".write": "auth != null && (auth.token.email_verified === true || root.child('legacyUsers').child(auth.uid).exists()) && root.child('trips').child($tripId).child('members').child(auth.uid).exists()",
+              ".write": "auth != null && (auth.token.email_verified === true || root.child('legacyUsers').child(auth.uid).exists()) && root.child('trips').child($tripId).child('members').child(auth.uid).exists() && data.parent().exists() && (data.parent().child('to').val() === auth.uid || data.parent().child('from').val() === auth.uid || data.parent().child('createdBy').val() === auth.uid || root.child('trips').child($tripId).child('createdBy').val() === auth.uid)",
               ".validate": "!newData.exists() || newData.isString()"
             },
             "history": {
@@ -210,6 +210,7 @@
     "userTrips": {
       "$uid": {
         ".read": "auth != null && (auth.token.email_verified === true || root.child('legacyUsers').child(auth.uid).exists()) && auth.uid === $uid",
+        ".write": "auth != null && auth.uid === $uid && !newData.exists()",
         "$tripId": {
           ".write": "auth != null && (auth.token.email_verified === true || root.child('legacyUsers').child(auth.uid).exists()) && (auth.uid === $uid || root.child('trips').child($tripId).child('members').child(auth.uid).exists())"
         }
@@ -221,8 +222,8 @@
         ".write": "auth != null && (auth.token.email_verified === true || root.child('legacyUsers').child(auth.uid).exists()) && root.child('trips').child($tripId).child('createdBy').val() === auth.uid",
         "$uid": {
           ".read": "auth != null && (auth.token.email_verified === true || root.child('legacyUsers').child(auth.uid).exists()) && auth.uid === $uid",
-          ".write": "auth != null && (auth.token.email_verified === true || root.child('legacyUsers').child(auth.uid).exists()) && (!newData.exists() || !root.child('trips').child($tripId).child('closedAt').exists()) && ((auth.uid === $uid && (!newData.exists() || (!data.exists() && newData.child('code').isString() && (root.child('inviteCodes').child(newData.child('code').val()).val() === $tripId || root.child('inviteCodes').child(newData.child('code').val()).child('tripId').val() === $tripId)))) || (!data.exists() && newData.child('invitedBy').val() === auth.uid && root.child('trips').child($tripId).child('members').child(auth.uid).exists() && !root.child('trips').child($tripId).child('members').child($uid).exists()))",
-          ".validate": "!newData.exists() || (newData.hasChildren(['fullname', 'requestedAt']) && (newData.child('code').isString() || newData.child('invitedBy').isString()) && newData.child('fullname').isString() && newData.child('fullname').val().length <= 100 && (!newData.child('status').exists() || newData.child('status').val() === 'declined') && (data.exists() || !newData.child('invitedBy').exists() || newData.child('invitedBy').val() === auth.uid))"
+          ".write": "auth != null && (auth.token.email_verified === true || root.child('legacyUsers').child(auth.uid).exists()) && (!newData.exists() || !root.child('trips').child($tripId).child('closedAt').exists()) && ((auth.uid === $uid && (!newData.exists() || (!data.exists() && newData.child('code').isString() && (root.child('inviteCodes').child(newData.child('code').val()).val() === $tripId || root.child('inviteCodes').child(newData.child('code').val()).child('tripId').val() === $tripId)))) || ((!data.exists() || data.child('status').val() === 'declined') && newData.child('invitedBy').val() === auth.uid && root.child('trips').child($tripId).child('members').child(auth.uid).exists() && !root.child('trips').child($tripId).child('members').child($uid).exists()))",
+          ".validate": "!newData.exists() || (newData.hasChildren(['fullname', 'requestedAt']) && (newData.child('code').isString() || newData.child('invitedBy').isString()) && newData.child('fullname').isString() && newData.child('fullname').val().length <= 100 && (!newData.child('status').exists() || newData.child('status').val() === 'declined') && ((data.exists() && data.child('status').val() !== 'declined') || !newData.child('invitedBy').exists() || newData.child('invitedBy').val() === auth.uid))"
         }
       }
     },

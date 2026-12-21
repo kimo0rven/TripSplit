@@ -1,4 +1,5 @@
-import BackButton from '@/components/Button/back-button';
+import ScreenHeader from '@/components/ui/screen-header';
+import { useSafeBack } from '@/hooks/use-safe-back';
 import PrimaryButton from '@/components/Button/primary-button';
 import BottomSheet from '@/components/ui/bottom-sheet';
 import ConfirmDialog from '@/components/ui/confirm-dialog';
@@ -8,15 +9,14 @@ import { BrandColors, MaxContentWidth, Spacing } from '@/constants/theme';
 import { addFriendByEmail } from '@/services/Firebase/friendService';
 import { useAuth } from '@/services/Firebase/useAuth';
 import { buildFriendQr } from '@/utils/qr';
-import { useRouter } from 'expo-router';
 import { Mail, QrCode as QrIcon, UserPlus } from 'lucide-react-native';
 import { useState } from 'react';
 import { KeyboardAvoidingView, Platform, Pressable, ScrollView, Text, View } from 'react-native';
 import { themedStyles } from '@/constants/themed-styles';
 
 export default function AddFriendScreen() {
-  const router = useRouter();
   const { currentUser } = useAuth();
+  const goBack = useSafeBack('/friends');
 
   const [email, setEmail] = useState('');
   const [sending, setSending] = useState(false);
@@ -72,12 +72,7 @@ export default function AddFriendScreen() {
       style={styles.flex}
       behavior={Platform.OS === 'ios' ? 'padding' : undefined}
     >
-      <View style={styles.header}>
-        <View style={styles.backWrapper}>
-          <BackButton onPress={() => router.back()} />
-        </View>
-        <Text style={styles.headerTitle}>Add a friend</Text>
-      </View>
+      <ScreenHeader title="Add a friend" onBack={goBack} />
 
       <ScrollView
         contentContainerStyle={styles.scrollContent}

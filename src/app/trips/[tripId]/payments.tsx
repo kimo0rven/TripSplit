@@ -1,4 +1,5 @@
-import BackButton from '@/components/Button/back-button';
+import ScreenHeader from '@/components/ui/screen-header';
+import { useSafeBack } from '@/hooks/use-safe-back';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import PaymentsList from '@/components/trip/payments-list';
 import SettleSheet from '@/components/trip/settle-sheet';
@@ -10,11 +11,14 @@ import { fetchExpenses } from '@/services/Firebase/expenseService';
 import { fetchSettlements, respondToSettlement } from '@/services/Firebase/settlementService';
 import { fetchTrip } from '@/services/Firebase/tripService';
 import { useAuth } from '@/services/Firebase/useAuth';
+import { useLivePaths } from '@/hooks/use-live-paths';
 import { Trip, TripMember } from '@/types/trips';
-import { computeTripTotals, simplifyDebts } from '@/utils/balance';
-import { formatMoney } from '@/utils/money';
+import { computeTripTotals, countsTowardBalance, simplifyDebts } from '@/utils/balance';
+import { debtsWithMe } from '@/utils/settle';
+import { formatDay, formatMoney, todayKey } from '@/utils/money';
+import { canRecordMoney } from '@/utils/tripList';
 import { shortName } from '@/utils/format';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useLocalSearchParams } from 'expo-router';
 import { ArrowUpDown, Scale, Wallet } from 'lucide-react-native';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, RefreshControl, ScrollView, Text, View } from 'react-native';
@@ -47,9 +51,9 @@ type Payment = Awaited<ReturnType<typeof fetchSettlements>>[number];
 
 /** Every payment recorded on one trip; the Balances tab shows only the newest few. */
 export default function AllPaymentsScreen() {
-  const router = useRouter();
   const { tripId } = useLocalSearchParams<{ tripId: string }>();
   const { currentUser } = useAuth();
+  const goBack = useSafeBack(tripId ? `/trips/${tripId}` : '/dashboard');
 
   const [trip, setTrip] = useState<Trip | null>(null);
   const [payments, setPayments] = useState<Payment[]>([]);
@@ -122,6 +126,13 @@ export default function AllPaymentsScreen() {
     load();
   }, [load]);
 
+  useLivePaths(
+    tripId ? [`trips/${tripId}`, `trips/${tripId}/settlements`, `trips/${tripId}/expenses`] : [],
+    () => {
+      void load();
+    },
+  );
+
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
     try {
@@ -141,7 +152,12 @@ export default function AllPaymentsScreen() {
     );
   }, [members, expenses, payments]);
   const currentUserId = currentUser?.uid ?? '';
+  const hasMyDebts = useMemo(
+    () => debtsWithMe(edges, currentUserId).length > 0,
+    [edges, currentUserId],
+  );
   const currency = trip?.currency || 'PHP';
+  const notStarted = !!trip && !canRecordMoney(trip, todayKey());
   const visible = useMemo(() => {
     const list = payments.filter((payment) => {
       if (who === 'sent') return payment.from === currentUserId;
@@ -170,25 +186,20 @@ export default function AllPaymentsScreen() {
     });
   }, [payments, who, sort, currentUserId]);
   const filtering = who !== 'all';
-  const counted = visible.filter(
-    (payment) => payment.status !== 'pending' && payment.status !== 'declined',
-  );
+  const counted = visible.filter(countsTowardBalance);
   const total = counted.reduce((sum, payment) => sum + (payment.amount || 0), 0);
 
   return (
     <View style={styles.flex}>
-      <View style={styles.header}>
-        <View style={styles.backWrapper}>
-          <BackButton onPress={() => router.back()} />
-        </View>
-        <Text style={styles.headerTitle}>All payments</Text>
-        {!!trip && (
-          <Text style={styles.headerSub} numberOfLines={1}>
-            {shortName(trip.name)} · {visible.length}{' '}
-            {visible.length === 1 ? 'payment' : 'payments'} · {formatMoney(total, currency)}
-          </Text>
-        )}
-      </View>
+      <ScreenHeader
+        title="All payments"
+        subtitle={
+          trip
+            ? `${shortName(trip.name)} · ${visible.length} ${visible.length === 1 ? 'payment' : 'payments'} · ${formatMoney(total, currency)}`
+            : undefined
+        }
+        onBack={goBack}
+      />
 
       <ScrollView
         contentContainerStyle={styles.scrollContent}
@@ -204,7 +215,11 @@ export default function AllPaymentsScreen() {
             <EmptyState
               icon={Wallet}
               title="No payments yet"
-              message="Payments recorded on the Balances tab show up here."
+              message={
+                notStarted
+                  ? `Payments open when this trip starts on ${formatDay(trip?.startDate ?? '')}.`
+                  : 'Payments recorded on the Balances tab show up here.'
+              }
             />
           ) : (
             <>
@@ -257,10 +272,14 @@ export default function AllPaymentsScreen() {
                   members={members}
                   currency={currency}
                   currentUserId={currentUserId}
-                  onEditSettlement={(payment) => {
-                    setEditing(payment);
-                    setSheetOpen(true);
-                  }}
+                  onEditSettlement={
+                    notStarted
+                      ? undefined
+                      : (payment) => {
+                          setEditing(payment);
+                          setSheetOpen(true);
+                        }
+                  }
                   onRespond={async (payment, accept) => {
                     try {
                       const result = await respondToSettlement(
@@ -274,8 +293,10 @@ export default function AllPaymentsScreen() {
                           item.id === payment.id ? { ...item, ...result } : item,
                         ),
                       );
+                      return true;
                     } catch (err) {
                       console.error('Could not answer the payment:', err);
+                      return false;
                     }
                   }}
                 />
@@ -291,7 +312,7 @@ export default function AllPaymentsScreen() {
         </View>
       </ScrollView>
 
-      {!!trip && !loading && !error && (
+      {!!trip && !loading && !error && !notStarted && hasMyDebts && (
         <Pressable
           style={styles.fab}
           onPress={() => {

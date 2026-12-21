@@ -28,6 +28,7 @@ export default function TripChips({ trips, activeId, onSelect, onNew }: TripChip
     <ScrollView
       horizontal
       showsHorizontalScrollIndicator={false}
+      style={styles.scroll}
       contentContainerStyle={styles.row}
     >
       {shown.map((trip) => {
@@ -55,7 +56,8 @@ export default function TripChips({ trips, activeId, onSelect, onNew }: TripChip
 }
 
 const styles = themedStyles(() => ({
-  row: { gap: Spacing.two, paddingVertical: Spacing.one },
+  scroll: { flexGrow: 0, flexShrink: 0 },
+  row: { alignItems: 'center', gap: Spacing.two, paddingVertical: Spacing.one },
   chip: {
     flexDirection: 'row',
     alignItems: 'center',

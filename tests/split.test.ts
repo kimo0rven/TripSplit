@@ -322,3 +322,64 @@ test('a new total refills only the rows nobody typed', () => {
     c: 7.5,
   });
 });
+
+test('settlements update net without distorting expense-only paid and owed totals', () => {
+  const expenses = [
+    {
+      id: 'e1',
+      title: 'Hotel',
+      amount: 1000,
+      category: 'stay',
+      spentOn: '2026-11-01',
+      paidBy: { kim: 1000 },
+      shares: { kim: 500, ana: 500 },
+      splitMode: 'equal' as const,
+      createdBy: 'kim',
+      createdAt: '2026-11-01T10:00:00Z',
+    },
+  ];
+  const settlements = [
+    {
+      id: 's1',
+      from: 'ana',
+      to: 'kim',
+      amount: 500,
+      kind: 'full' as const,
+      settledOn: '2026-11-02',
+      createdBy: 'ana',
+      createdAt: '2026-11-02T10:00:00Z',
+    },
+  ];
+  const balances = computeBalances(['kim', 'ana'], expenses, settlements);
+  const kim = balances.find((b) => b.memberId === 'kim')!;
+  const ana = balances.find((b) => b.memberId === 'ana')!;
+  assert.equal(kim.paid, 1000);
+  assert.equal(kim.owed, 500);
+  assert.equal(kim.net, 0);
+  assert.equal(ana.paid, 0);
+  assert.equal(ana.owed, 500);
+  assert.equal(ana.net, 0);
+});
+
+test('simplifyDebts ignores non-finite nets instead of looping forever', () => {
+  const edges = simplifyDebts([
+    { memberId: 'a', paid: 0, owed: 0, net: Number.NaN },
+    { memberId: 'b', paid: 0, owed: 0, net: Number.POSITIVE_INFINITY },
+    { memberId: 'c', paid: 100, owed: 50, net: 50 },
+    { memberId: 'd', paid: 0, owed: 50, net: -50 },
+  ]);
+  assert.deepEqual(edges, [{ from: 'd', to: 'c', amount: 50 }]);
+});
+
+test('validateSplit rejects negative shares and checks per-member rounded totals', () => {
+  assert.equal(validateSplit('custom', 1000, ['a', 'b'], { a: 12, b: -2 }).ok, false);
+  assert.equal(validateSplit('percentage', 1000, ['a', 'b'], { a: 120, b: -20 }).ok, false);
+  // 3.334 + 3.334 + 3.332 rounds per member to 333 + 333 + 333 = 999 != 1000 cents.
+  assert.equal(
+    validateSplit('custom', 1000, ['a', 'b', 'c'], { a: 3.334, b: 3.334, c: 3.332 }).ok,
+    false,
+  );
+  assert.deepEqual(validateSplit('custom', 1000, ['a', 'b', 'c'], { a: 3.34, b: 3.33, c: 3.33 }), {
+    ok: true,
+  });
+});

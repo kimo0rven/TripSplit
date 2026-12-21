@@ -27,7 +27,7 @@ import { Trip, TripMember } from '@/types/trips';
 import { computeBalances, simplifyDebts } from '@/utils/balance';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { Check, Clock, Search, UserPlus, Users, X } from 'lucide-react-native';
-import { useCallback, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, RefreshControl, ScrollView, Text, View } from 'react-native';
 import { themedStyles } from '@/constants/themed-styles';
 
@@ -74,6 +74,15 @@ export default function FriendsScreen() {
   const [removeFriendError, setRemoveFriendError] = useState('');
   // Set once the trip behind a payment has loaded, which opens the settle form.
   const [payContext, setPayContext] = useState<PayContext | null>(null);
+  const payingRef = useRef(false);
+  const handoffTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(
+    () => () => {
+      if (handoffTimer.current) clearTimeout(handoffTimer.current);
+    },
+    [],
+  );
 
   const loadFriends = useCallback(async () => {
     if (!currentUser?.uid) {
@@ -218,7 +227,8 @@ export default function FriendsScreen() {
    * they are read here and the form opens once they arrive.
    */
   const handlePay = async (friend: FriendProfile, tripId: string) => {
-    if (!currentUser?.uid) return;
+    if (!currentUser?.uid || payingRef.current) return;
+    payingRef.current = true;
 
     setError('');
 
@@ -256,11 +266,17 @@ export default function FriendsScreen() {
       // Asking iOS to dismiss one modal and present another in the same frame
       // is what leaves the second one invisible.
       setSheetFriend(null);
-      setTimeout(() => setPayContext(context), 260);
+      if (handoffTimer.current) clearTimeout(handoffTimer.current);
+      handoffTimer.current = setTimeout(() => {
+        handoffTimer.current = null;
+        setPayContext(context);
+      }, 260);
     } catch (err: any) {
       console.error('Failed to open the payment form:', err);
       setSheetFriend(null);
       setError(err?.message || 'Could not open the payment form.');
+    } finally {
+      payingRef.current = false;
     }
   };
 
@@ -471,7 +487,11 @@ export default function FriendsScreen() {
           // Close the friend card first, so the question is asked on its own
           // rather than on top of another sheet.
           setSheetFriend(null);
-          setPendingRemoveFriend(friend);
+          if (handoffTimer.current) clearTimeout(handoffTimer.current);
+          handoffTimer.current = setTimeout(() => {
+            handoffTimer.current = null;
+            setPendingRemoveFriend(friend);
+          }, 220);
         }}
         onPay={handlePay}
       />

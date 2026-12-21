@@ -1,5 +1,13 @@
 import { BrandColors, Spacing } from '@/constants/theme';
-import { ReactNode, useEffect, useState } from 'react';
+import {
+  createContext,
+  ReactNode,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   Animated,
   Easing,
@@ -14,12 +22,36 @@ import {
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { themedStyles } from '@/constants/themed-styles';
 
+interface BottomSheetHostValue {
+  /** Registers a stacked overlay's close handler so hardware back closes only the top sheet. */
+  registerOverlay: (close: () => void) => () => void;
+  /** Dismisses the root Modal sheet (used before navigating away from a nested sheet). */
+  closeRoot: () => void;
+}
+
+const BottomSheetHostContext = createContext<BottomSheetHostValue | null>(null);
+
+/** Lets nested sheets and overlays coordinate back-button dismissal with their host Modal. */
+export function useBottomSheetHost() {
+  return useContext(BottomSheetHostContext);
+}
+
 interface BottomSheetProps {
   visible: boolean;
   title: string;
   onClose: () => void;
   children: ReactNode;
   footer?: ReactNode;
+  /** Optional nested overlay (e.g. a stacked sheet or photo viewer) rendered strictly on top inside the same Modal. */
+  overlay?: ReactNode;
+  /** Intercepts back-button dismissal while an overlay is open so only the top sheet closes. */
+  onOverlayRequestClose?: () => void;
+  /**
+   * Renders as an absolute overlay inside a parent BottomSheet's `overlay` slot
+   * instead of opening a sibling Modal, keeping stack order reliable on every
+   * platform and preserving the parent sheet underneath.
+   */
+  nested?: boolean;
 }
 
 const USE_NATIVE_DRIVER = Platform.OS !== 'web';
@@ -31,10 +63,42 @@ export default function BottomSheet({
   onClose,
   children,
   footer,
+  overlay,
+  onOverlayRequestClose,
+  nested = false,
 }: BottomSheetProps) {
+  const host = useBottomSheetHost();
   const [mounted, setMounted] = useState(visible);
   const [backdrop] = useState(() => new Animated.Value(visible ? 1 : 0));
   const [translateY] = useState(() => new Animated.Value(visible ? 0 : 320));
+  const onCloseRef = useRef(onClose);
+  const overlayStackRef = useRef<{ id: number; close: () => void }[]>([]);
+  const nextOverlayIdRef = useRef(1);
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
+
+  useEffect(() => {
+    if (!nested || !visible || !host) return;
+    return host.registerOverlay(() => onCloseRef.current());
+  }, [nested, visible, host]);
+
+  const hostValue = useMemo<BottomSheetHostValue>(
+    () => ({
+      registerOverlay: (close) => {
+        const id = nextOverlayIdRef.current++;
+        overlayStackRef.current.push({ id, close });
+        return () => {
+          overlayStackRef.current = overlayStackRef.current.filter((entry) => entry.id !== id);
+        };
+      },
+      closeRoot: () => {
+        onCloseRef.current();
+      },
+    }),
+    [],
+  );
 
   useEffect(() => {
     if (visible) {
@@ -78,14 +142,8 @@ export default function BottomSheet({
 
   if (!mounted) return null;
 
-  return (
-    <Modal
-      visible={mounted}
-      transparent
-      animationType="none"
-      onRequestClose={onClose}
-      statusBarTranslucent
-    >
+  const content = (
+    <>
       {/*
         The keyboard handler wraps the whole overlay, not just the card, so the
         card is lifted above the keyboard instead of being covered by it. A
@@ -99,12 +157,22 @@ export default function BottomSheet({
       >
         <View style={styles.overlay}>
           <Animated.View
-            style={[StyleSheet.absoluteFill, styles.backdrop, { opacity: backdrop }]}
+            style={[
+              StyleSheet.absoluteFill,
+              nested ? styles.nestedBackdrop : styles.backdrop,
+              { opacity: backdrop },
+            ]}
             pointerEvents="none"
           />
           <Pressable style={styles.dismissArea} onPress={onClose} />
-          <Animated.View style={[styles.sheetWrap, { transform: [{ translateY }] }]}>
-            <SafeAreaView edges={['bottom']} style={styles.sheet}>
+          <Animated.View
+            style={[
+              styles.sheetWrap,
+              nested && styles.nestedSheetWrap,
+              { transform: [{ translateY }] },
+            ]}
+          >
+            <SafeAreaView edges={['bottom']} style={[styles.sheet, nested && styles.nestedSheet]}>
               <View style={styles.grabber} />
               <View style={styles.headerRow}>
                 <Text style={styles.title} numberOfLines={1}>
@@ -120,11 +188,51 @@ export default function BottomSheet({
           </Animated.View>
         </View>
       </KeyboardAvoidingView>
+      {overlay}
+    </>
+  );
+
+  if (nested) {
+    return (
+      <View style={styles.nestedRoot} pointerEvents="box-none">
+        {content}
+      </View>
+    );
+  }
+
+  return (
+    <Modal
+      visible={mounted}
+      transparent
+      animationType="none"
+      onRequestClose={() => {
+        const topOverlay = overlayStackRef.current[overlayStackRef.current.length - 1];
+        if (topOverlay) {
+          topOverlay.close();
+        } else if (onOverlayRequestClose) {
+          onOverlayRequestClose();
+        } else {
+          onClose();
+        }
+      }}
+      statusBarTranslucent
+    >
+      <BottomSheetHostContext.Provider value={hostValue}>
+        {content}
+      </BottomSheetHostContext.Provider>
     </Modal>
   );
 }
 
 const styles = themedStyles(() => ({
+  nestedRoot: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    zIndex: 25,
+  },
   overlayWrapper: {
     flex: 1,
   },
@@ -135,11 +243,17 @@ const styles = themedStyles(() => ({
   backdrop: {
     backgroundColor: 'rgba(0,0,0,0.38)',
   },
+  nestedBackdrop: {
+    backgroundColor: 'rgba(0,0,0,0.48)',
+  },
   dismissArea: {
     flex: 1,
   },
   sheetWrap: {
     maxHeight: '92%',
+  },
+  nestedSheetWrap: {
+    maxHeight: '88%',
   },
   sheet: {
     backgroundColor: BrandColors.background,
@@ -148,6 +262,10 @@ const styles = themedStyles(() => ({
     paddingHorizontal: 20,
     paddingBottom: Spacing.three,
     maxHeight: '100%',
+  },
+  nestedSheet: {
+    borderTopWidth: 1,
+    borderColor: BrandColors.border,
   },
   grabber: {
     alignSelf: 'center',

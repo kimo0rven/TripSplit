@@ -5,7 +5,10 @@
  * Kept free of imports so it can be tested with `node --test`.
  */
 
-const cents = (value: number) => Math.round((Number(value) || 0) * 100);
+const cents = (value: number) => {
+  const n = Number(value);
+  return Number.isFinite(n) ? Math.round(n * 100) : 0;
+};
 
 /** Spreads `total` cents over the weights, handing leftover cents to the biggest remainders. */
 const shareOut = (total: number, weights: Record<string, number>): Record<string, number> => {
@@ -59,18 +62,25 @@ export const convertExpense = (
   rate: number,
   newCurrency: string,
 ): ConvertedExpense => {
+  const safeRate = Number.isFinite(rate) && rate > 0 ? rate : 0;
   const nativeAgain = expense.original?.currency === newCurrency;
   const total = nativeAgain
     ? cents(expense.original!.amount)
-    : Math.round(cents(expense.amount) * rate);
+    : Math.round(cents(expense.amount) * safeRate);
 
   const weights = (record?: Record<string, number>) =>
     Object.fromEntries(Object.entries(record ?? {}).map(([id, value]) => [id, cents(value)]));
 
-  // Paid by several people abroad: what each actually paid is known exactly.
+  // Paid by several people abroad: what each actually paid is known exactly
+  // (fall back to proportional split if the recorded breakdown doesn't sum to total).
+  const originalPaidBy =
+    nativeAgain && expense.original?.paidBy ? weights(expense.original.paidBy) : null;
+  const originalPaidSum = originalPaidBy
+    ? Object.values(originalPaidBy).reduce((sum, v) => sum + (v > 0 ? v : 0), 0)
+    : 0;
   const paidBy =
-    nativeAgain && expense.original?.paidBy
-      ? weights(expense.original.paidBy)
+    originalPaidBy && originalPaidSum === total && total > 0
+      ? originalPaidBy
       : shareOut(total, weights(expense.paidBy));
   const shares = shareOut(total, weights(expense.shares));
 
@@ -92,7 +102,7 @@ export const convertExpense = (
   const original = nativeAgain
     ? null
     : expense.original
-      ? { ...expense.original, rate: Math.round(expense.original.rate * rate * 1e6) / 1e6 }
+      ? { ...expense.original, rate: Math.round(expense.original.rate * safeRate * 1e6) / 1e6 }
       : null;
 
   return {
@@ -107,4 +117,4 @@ export const convertExpense = (
 
 /** A single amount in the new currency, to the cent. */
 export const convertAmount = (amount: number, rate: number): number =>
-  Math.round(cents(amount) * rate) / 100;
+  Number.isFinite(rate) && rate > 0 ? Math.round(cents(amount) * rate) / 100 : 0;

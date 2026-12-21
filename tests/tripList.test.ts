@@ -242,14 +242,22 @@ test('most spent sorts by what the expenses add up to', () => {
   );
 });
 
-test('a closed trip counts as past and says Closed', () => {
+test('a closed trip counts as past and over, says Closed, and is skipped as active', () => {
   const closed = {
+    id: 'closed',
     startDate: '2026-12-01',
     endDate: '2026-12-05',
     closedAt: '2026-11-07T00:00:00Z',
   };
+  const open = {
+    id: 'open',
+    startDate: '2026-12-10',
+    endDate: '2026-12-12',
+  };
   assert.equal(tripStatus(closed, '2026-11-07'), 'past');
+  assert.equal(tripIsOver(closed, '2026-11-07'), true);
   assert.equal(tripTimeLabel(closed, '2026-11-07'), 'Closed');
+  assert.equal(resolveActiveTripId([closed, open], 'closed', '2026-11-07'), 'open');
 });
 
 test('money can be recorded from the first day, or earlier if the owner allows it', () => {
